@@ -55,6 +55,35 @@ class PlantUmlValidationEngineTest {
     }
 
     @Test
+    @DisplayName("SOAP- и gRPC-вызовы проверяются по каталогу тем же механизмом, что и HTTP")
+    void checksSoapAndGrpcCallsAgainstTheCatalog() {
+        CmdbAliasLookup cmdbAliasLookup = mock(CmdbAliasLookup.class);
+        when(cmdbAliasLookup.resolveAll(any())).thenReturn(Map.of(
+                "api_gateway", new ResolvedParticipant("api_gateway", "API Gateway", Kind.SYSTEM, "api_gateway"),
+                "capability", new ResolvedParticipant("capability", "Capability", Kind.SYSTEM, "capability")));
+        RestEndpointLookup restEndpointLookup = mock(RestEndpointLookup.class);
+        when(restEndpointLookup.exists("capability", "SOAP", "getBalance")).thenReturn(true);
+        when(restEndpointLookup.exists("api_gateway", "gRPC", "Profile/Get")).thenReturn(true);
+
+        PlantUmlValidationEngine engine = new PlantUmlValidationEngine(parser, cmdbAliasLookup, restEndpointLookup);
+        EngineResult result = engine.validate("""
+                @startuml
+                participant "api_gateway" as GW
+                participant "capability" as CAP
+                GW -> CAP: soap getBalance
+                CAP -> GW: GRPC Profile/Get
+                @enduml
+                """);
+
+        assertThat(result.recognizedCalls())
+                .extracting(ru.beeline.staging.dto.e2e.RecognizedCall::httpMethod,
+                        ru.beeline.staging.dto.e2e.RecognizedCall::path)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("SOAP", "getBalance"),
+                        org.assertj.core.groups.Tuple.tuple("gRPC", "Profile/Get"));
+        assertThat(result.unrecognizedCalls()).isEmpty();
+    }
+
+    @Test
     void resolvesParticipantByCmdbMnemonicInTheNamePositionNotOnlyByTheShortAlias() {
         CmdbAliasLookup cmdbAliasLookup = mock(CmdbAliasLookup.class);
         when(cmdbAliasLookup.resolveAll(any())).thenReturn(Map.of(

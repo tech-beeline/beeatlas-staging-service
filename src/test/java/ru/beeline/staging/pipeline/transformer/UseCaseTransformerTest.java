@@ -95,7 +95,7 @@ class UseCaseTransformerTest {
     }
 
     @Test
-    @DisplayName("Сообщение без REST-вызова сохраняется операцией типа UNKNOWN и остаётся без архитектурной связи")
+    @DisplayName("Сообщение без HTTP/SOAP/gRPC-вызова сохраняется операцией типа UNKNOWN и остаётся без архитектурной связи")
     void keepsUnknownRequestsAsOperations() {
         TransformResult result = transformer.transform("UC-001", DIAGRAM, context("main"));
         UseCaseSnapshot snapshot = (UseCaseSnapshot) result.snapshot();
@@ -103,8 +103,37 @@ class UseCaseTransformerTest {
         UseCaseSnapshot.Step free = snapshot.getSteps().get(0);
         assertThat(free.getOperationType()).isEqualTo("UNKNOWN");
         assertThat(free.getOperationName()).isEqualTo("Открывает форму");
-        assertThat(free.getReason()).contains("нет REST-вызова");
+        assertThat(free.getReason()).contains("не распознан вызов");
         assertThat(result.notices()).extracting("code").contains(UseCaseTransformer.UNKNOWN_REQUEST);
+    }
+
+    @Test
+    @DisplayName("SOAP- и gRPC-вызовы получают свой тип, имя — слово после типа, и сопоставляются с архитектурой")
+    void recognizesSoapAndGrpcCalls() {
+        when(productServiceClient.searchMatchedOperations(any()))
+                .thenReturn(List.of(match("BC-2", "createOrder", "SOAP")));
+
+        TransformResult result = transformer.transform("UC-001", """
+                @startuml
+                participant "web.BC-1" as web
+                participant "api.BC-2" as api
+                web -> api: Отправляет SOAP createOrder в систему заказов
+                api -> web: grpc Status/Get
+                @enduml
+                """, context("main"));
+        UseCaseSnapshot snapshot = (UseCaseSnapshot) result.snapshot();
+
+        assertThat(snapshot.getSteps())
+                .extracting(UseCaseSnapshot.Step::getOperationType, UseCaseSnapshot.Step::getOperationName)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("SOAP", "createOrder"),
+                        org.assertj.core.groups.Tuple.tuple("gRPC", "Status/Get"));
+        assertThat(snapshot.getSteps().get(0).getReason()).isNull();
+        assertThat(snapshot.getSteps().get(1).getReason()).contains("не найдена в архитектуре");
+        assertThat(snapshot.getEntities().getOperations())
+                .filteredOn(operation -> "createOrder".equals(operation.getName()))
+                .singleElement()
+                .satisfies(operation -> assertThat(operation.getConnectionOperationId()).isEqualTo(4242));
+        assertThat(result.notices()).extracting("code").doesNotContain(UseCaseTransformer.UNKNOWN_REQUEST);
     }
 
     @Test

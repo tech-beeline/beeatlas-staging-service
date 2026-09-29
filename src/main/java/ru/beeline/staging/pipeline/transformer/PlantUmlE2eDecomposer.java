@@ -12,6 +12,7 @@ import ru.beeline.staging.client.ProductServiceClient;
 import ru.beeline.staging.dto.e2e.E2ePlantUmlPauseContext;
 import ru.beeline.staging.dto.notice.ArtifactNotice;
 import ru.beeline.staging.e2e.CmdbAliasLookup;
+import ru.beeline.staging.e2e.OperationCall;
 import ru.beeline.staging.e2e.ParseOutcome;
 import ru.beeline.staging.e2e.ParticipantLookup;
 import ru.beeline.staging.e2e.ParsedDiagram;
@@ -30,8 +31,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.CRC32;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @Slf4j
 @Component
@@ -44,12 +43,9 @@ public class PlantUmlE2eDecomposer {
     public static final String SEARCH_UNAVAILABLE = "e2e_plantuml.transform.search_matched_unavailable";
     public static final String NOT_IN_LANDSCAPE = "e2e_plantuml.transform.operation_not_in_landscape";
 
-    private static final Pattern REST_CALL = Pattern.compile(
-            "(?i)\\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\s+(\\S+)");
     private static final String DEFAULT_PROTOCOL = "UNKNOWN";
     public static final String UNKNOWN_REQUEST = "e2e_plantuml.transform.unknown_request";
-    private static final String UNKNOWN_TYPE = "UNKNOWN";
-    private static final int MAX_PATH_LENGTH = 255;
+    private static final String UNKNOWN_TYPE = OperationCall.UNKNOWN_TYPE;
     private static final int UID_LENGTH = 32;
 
     private final PlantUmlDiagramParser parser;
@@ -157,11 +153,10 @@ public class PlantUmlE2eDecomposer {
                 notices.add(excluded(elementRef, message.line(), "reply"));
                 continue;
             }
-            Matcher matcher = REST_CALL.matcher(message.label());
-            boolean parsed = matcher.find();
-            String method = parsed ? matcher.group(1).toUpperCase(Locale.ROOT) : UNKNOWN_TYPE;
-            String path = parsed ? matcher.group(2) : truncate(message.label());
-            if (!parsed) {
+            OperationCall operationCall = OperationCall.parse(message.label());
+            String method = operationCall.type();
+            String path = operationCall.name();
+            if (operationCall.unknown()) {
                 notices.add(notice(UNKNOWN_REQUEST, "info", Map.of("elementRef", elementRef,
                         "line", message.line(), "path", path)));
             }
@@ -385,11 +380,6 @@ public class PlantUmlE2eDecomposer {
 
     static String interfaceUid(String containerUid, String interfaceCode) {
         return interfaceCode + "." + containerUid;
-    }
-
-    static String truncate(String value) {
-        String trimmed = value == null ? "" : value.trim();
-        return trimmed.length() <= MAX_PATH_LENGTH ? trimmed : trimmed.substring(0, MAX_PATH_LENGTH);
     }
 
     private Map<String, Object> matchedAttributes(MatchedArchOperation match) {
