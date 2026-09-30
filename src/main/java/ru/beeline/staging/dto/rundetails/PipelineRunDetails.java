@@ -18,7 +18,6 @@ public record PipelineRunDetails(
         LocalDateTime startedAt,
         LocalDateTime executionStartedAt,
         LocalDateTime completedAt,
-        long durationMs,
         Long rawDataRefId,
         Long batch,
         List<PipelineStageLogDto> stages

@@ -13,7 +13,16 @@ public final class StageDurations {
     private StageDurations() {
     }
 
-    public static long sumMs(List<PipelineStageLogDto> stages, boolean runFinished, LocalDateTime now) {
+    public static LocalDateTime executionStartedAt(List<PipelineStageLogDto> stages, LocalDateTime stored,
+                                                   LocalDateTime completedAt, LocalDateTime now) {
+        if (stages == null || stages.isEmpty()) {
+            return stored;
+        }
+        LocalDateTime end = completedAt != null ? completedAt : now;
+        return end.minus(Duration.ofMillis(sumMs(stages, completedAt != null, now)));
+    }
+
+    static long sumMs(List<PipelineStageLogDto> stages, boolean runFinished, LocalDateTime now) {
         if (stages == null) {
             return 0;
         }

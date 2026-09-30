@@ -85,7 +85,6 @@ class UserPipelineRunsEndpointTest {
                 .andExpect(jsonPath("$[0].scanRunId").value(2656224))
                 .andExpect(jsonPath("$[0].artifactType").value("metric-queries"))
                 .andExpect(jsonPath("$[0].status").value("completed"))
-                .andExpect(jsonPath("$[0].durationMs").value(1664))
                 .andExpect(jsonPath("$[0].stages").isArray());
 
         ArgumentCaptor<Integer> userId = ArgumentCaptor.forClass(Integer.class);
@@ -161,6 +160,6 @@ class UserPipelineRunsEndpointTest {
     private static PipelineRunDetails details(Long runId, Long scanRunId, String artifactType) {
         return new PipelineRunDetails(runId, scanRunId, "РБС", "РБС", artifactType, "completed", "Sparx EA",
                 LocalDateTime.of(2026, 9, 22, 9, 36, 33), LocalDateTime.of(2026, 9, 22, 9, 39, 8),
-                LocalDateTime.of(2026, 9, 22, 9, 39, 8), 1664L, 326259L, 3036L, List.of());
+                LocalDateTime.of(2026, 9, 22, 9, 39, 8), 326259L, 3036L, List.of());
     }
 }

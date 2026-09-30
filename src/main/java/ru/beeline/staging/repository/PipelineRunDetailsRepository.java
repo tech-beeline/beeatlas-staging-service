@@ -138,9 +138,11 @@ public class PipelineRunDetailsRepository {
                 rs.getString("status"),
                 rs.getString("source_name"),
                 rs.getTimestamp("started_at").toLocalDateTime(),
-                rs.getTimestamp("execution_started_at") != null ? rs.getTimestamp("execution_started_at").toLocalDateTime() : null,
+                StageDurations.executionStartedAt(stages,
+                        rs.getTimestamp("execution_started_at") != null
+                                ? rs.getTimestamp("execution_started_at").toLocalDateTime() : null,
+                        completedAt, LocalDateTime.now()),
                 completedAt,
-                StageDurations.sumMs(stages, completedAt != null, LocalDateTime.now()),
                 (Long) rs.getObject("raw_data_ref_id"),
                 rs.getObject("batch") != null ? rs.getLong("batch") : null,
                 stages);
