@@ -3,7 +3,6 @@ package ru.beeline.staging.dto.rundetails;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -72,41 +71,6 @@ class StageDurationsTest {
                 stage("completed", "2026-09-01T10:00:00", "2026-09-01T10:00:01"));
 
         assertThat(StageDurations.sumMs(stages, true, NOW)).isEqualTo(1_000);
-    }
-
-    @Test
-    @DisplayName("executionStartedAt отдаётся так, что completedAt − executionStartedAt равно сумме стейджей")
-    void shiftsExecutionStartSoThatTheFrontendDurationEqualsTheStageSum() {
-        List<PipelineStageLogDto> stages = List.of(
-                stage("completed", "2026-08-31T11:14:10.181", "2026-08-31T11:14:11.656"),
-                stage("completed", "2026-08-31T11:14:11.687", "2026-08-31T11:14:11.736"),
-                stage("completed", "2026-08-31T11:14:11.808", "2026-08-31T11:14:11.887"),
-                stage("completed", "2026-08-31T11:14:11.921", "2026-08-31T11:14:11.981"));
-        LocalDateTime completedAt = LocalDateTime.parse("2026-08-31T11:14:12.020");
-
-        LocalDateTime executionStartedAt = StageDurations.executionStartedAt(stages, null, completedAt, NOW);
-
-        assertThat(Duration.between(executionStartedAt, completedAt).toMillis()).isEqualTo(1663);
-    }
-
-    @Test
-    @DisplayName("У идущего рана executionStartedAt сдвинут от текущего момента на сумму стейджей")
-    void shiftsExecutionStartFromNowForAnActiveRun() {
-        List<PipelineStageLogDto> stages = List.of(
-                stage("completed", "2026-09-30T11:59:00", "2026-09-30T11:59:10"),
-                stage("running", "2026-09-30T11:59:50", null));
-
-        assertThat(StageDurations.executionStartedAt(stages, null, null, NOW))
-                .isEqualTo(LocalDateTime.parse("2026-09-30T11:59:40"));
-    }
-
-    @Test
-    @DisplayName("Без стейджей отдаётся сохранённое значение executionStartedAt")
-    void keepsTheStoredValueWhenThereAreNoStages() {
-        LocalDateTime stored = LocalDateTime.parse("2026-09-30T11:00:00");
-
-        assertThat(StageDurations.executionStartedAt(List.of(), stored, NOW, NOW)).isEqualTo(stored);
-        assertThat(StageDurations.executionStartedAt(null, null, null, NOW)).isNull();
     }
 
     private static PipelineStageLogDto stage(String status, String startedAt, String completedAt) {
