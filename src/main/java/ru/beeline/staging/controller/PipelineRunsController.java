@@ -4,6 +4,8 @@
 
 package ru.beeline.staging.controller;
 
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -156,6 +158,40 @@ public class PipelineRunsController {
                 limit != null ? limit : DEFAULT_LIMIT, offset);
 
         return ResponseEntity.ok(scans);
+    }
+
+    @GetMapping(value = "/by-artifact", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Запуски пайплайнов по artifact uid",
+            description = "Все запуски, в рамках которых выгружался артефакт, от новых к старым. "
+                    + "Состав объекта совпадает с GET /api/v1/pipeline-runs/{runId}/details.")
+    public ResponseEntity<?> listRunsByArtifact(
+            @Parameter(description = "Идентификатор артефакта в источнике, точное совпадение")
+            @RequestParam(name = "artifact-uid", required = false) String artifactUid,
+            @Parameter(description = "Фильтр по типу артефакта, без учёта регистра")
+            @RequestParam(name = "artifact-type", required = false) String artifactType,
+            @RequestParam(required = false) Integer limit,
+            @RequestParam(required = false, defaultValue = "0") int offset) {
+
+        if (artifactUid == null || artifactUid.isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("errorMessage", "Не передан обязательный параметр artifact-uid"));
+        }
+        if (artifactUid.length() > MAX_ARTIFACT_UID_LENGTH) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("errorMessage", "Длина artifact-uid превышает " + MAX_ARTIFACT_UID_LENGTH + " символов"));
+        }
+        if (artifactType != null && artifactType.isBlank()) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("errorMessage", "Пустое значение параметра artifact-type"));
+        }
+        if ((limit != null && limit < 0) || offset < 0) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("errorMessage", "Параметры limit и offset не могут быть отрицательными"));
+        }
+
+        return ResponseEntity.ok(pipelineRunDetailsRepository.findByArtifactUid(artifactUid,
+                artifactType != null ? artifactType.trim() : null,
+                limit != null ? limit : DEFAULT_LIMIT, offset));
     }
 
     @GetMapping("/search/{artifactType}/{artifactUid}")
