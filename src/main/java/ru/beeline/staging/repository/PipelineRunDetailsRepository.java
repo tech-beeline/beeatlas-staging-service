@@ -10,9 +10,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import ru.beeline.staging.dto.rundetails.PipelineRunDetails;
 import ru.beeline.staging.dto.rundetails.PipelineStageLogDto;
+import ru.beeline.staging.dto.rundetails.StageDurations;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -124,6 +126,9 @@ public class PipelineRunDetailsRepository {
     }
 
     private PipelineRunDetails mapDetails(ResultSet rs, int rowNum) throws SQLException {
+        LocalDateTime completedAt = rs.getTimestamp("completed_at") != null
+                ? rs.getTimestamp("completed_at").toLocalDateTime() : null;
+        List<PipelineStageLogDto> stages = parseStages(rs.getString("stages"));
         return new PipelineRunDetails(
                 rs.getLong("run_id"),
                 rs.getLong("scan_run_id"),
@@ -134,10 +139,11 @@ public class PipelineRunDetailsRepository {
                 rs.getString("source_name"),
                 rs.getTimestamp("started_at").toLocalDateTime(),
                 rs.getTimestamp("execution_started_at") != null ? rs.getTimestamp("execution_started_at").toLocalDateTime() : null,
-                rs.getTimestamp("completed_at") != null ? rs.getTimestamp("completed_at").toLocalDateTime() : null,
+                completedAt,
+                StageDurations.sumMs(stages, completedAt != null, LocalDateTime.now()),
                 (Long) rs.getObject("raw_data_ref_id"),
                 rs.getObject("batch") != null ? rs.getLong("batch") : null,
-                parseStages(rs.getString("stages")));
+                stages);
     }
 
     private List<PipelineStageLogDto> parseStages(String stagesJson) {
