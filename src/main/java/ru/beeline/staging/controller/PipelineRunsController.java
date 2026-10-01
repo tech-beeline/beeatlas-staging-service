@@ -165,7 +165,7 @@ public class PipelineRunsController {
             description = "Все запуски, в рамках которых выгружался артефакт, от новых к старым. "
                     + "Состав объекта совпадает с GET /api/v1/pipeline-runs/{runId}/details.")
     public ResponseEntity<?> listRunsByArtifact(
-            @Parameter(description = "Идентификатор артефакта в источнике, точное совпадение")
+            @Parameter(description = "Идентификатор артефакта в источнике, без учёта регистра")
             @RequestParam(name = "artifact-uid", required = false) String artifactUid,
             @Parameter(description = "Фильтр по типу артефакта, без учёта регистра")
             @RequestParam(name = "artifact-type", required = false) String artifactType,

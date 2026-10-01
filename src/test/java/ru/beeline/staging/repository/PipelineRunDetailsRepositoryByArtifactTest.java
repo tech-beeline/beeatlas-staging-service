@@ -22,13 +22,13 @@ class PipelineRunDetailsRepositoryByArtifactTest {
     private final PipelineRunDetailsRepository repository = new PipelineRunDetailsRepository(jdbc, new ObjectMapper());
 
     @Test
-    @DisplayName("Запуски выбираются по точному artifact_uid")
-    void selectsRunsByTheExactUid() {
+    @DisplayName("Запуски выбираются по artifact_uid без учёта регистра — под функциональный индекс lower(artifact_uid)")
+    void selectsRunsByTheUidCaseInsensitively() {
         repository.findByArtifactUid(UID, null, 50, 0);
 
         assertThat(sql()).contains("from staging.pipeline_runs r");
-        assertThat(sql()).contains("r.artifact_uid = ?");
-        assertThat(sql()).doesNotContain("lower(r.artifact_uid)");
+        assertThat(sql()).contains("where lower(r.artifact_uid) = lower(?)");
+        assertThat(sql()).doesNotContain("r.artifact_uid = ?");
         assertThat(jdbc.args).contains(UID);
     }
 

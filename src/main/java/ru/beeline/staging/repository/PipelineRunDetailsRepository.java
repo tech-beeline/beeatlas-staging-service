@@ -111,7 +111,7 @@ public class PipelineRunDetailsRepository {
             """;
 
     private static final String SELECT_ARTIFACT_RUNS = SELECT_RUNS + """
-            WHERE r.artifact_uid = ?
+            WHERE lower(r.artifact_uid) = lower(?)
               AND (CAST(? AS text) IS NULL OR lower(r.artifact_type) = lower(CAST(? AS text)))
             ORDER BY r.started_at DESC, r.id DESC
             LIMIT ? OFFSET ?
