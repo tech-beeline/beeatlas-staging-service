@@ -40,7 +40,8 @@ class PipelineRunApplyTest {
         pipelineExecutionService = mock(PipelineExecutionService.class);
         manualOperations = mock(ManualOperations.class);
         service = new PipelineHitlService(pipelineRunRepository, importDecisionRepository,
-                pipelineExecutionService, new SimpleMeterRegistry(), manualOperations);
+                pipelineExecutionService, new SimpleMeterRegistry(), manualOperations,
+                mock(ru.beeline.staging.pipeline.manual.UseCaseMappingService.class));
         when(importDecisionRepository.findByRunId(RUN_ID)).thenReturn(List.of());
         when(pipelineRunRepository.markApplying(RUN_ID)).thenReturn(1);
     }
@@ -57,9 +58,20 @@ class PipelineRunApplyTest {
     }
 
     @Test
-    @DisplayName("UseCase с несмаппированными шагами в каноне не применяется")
-    void stillRejectsUseCaseWithUnresolvedParts() {
+    @DisplayName("UseCase с несмаппированными шагами применяется — они остаются в каноне без решения")
+    void appliesUseCaseWithUnresolvedParts() {
         givenRun("usecase", List.of("step-1"));
+        when(manualOperations.resolutionRequiredForApply("usecase")).thenReturn(false);
+
+        assertThat(service.apply(RUN_ID, null).status()).isEqualTo("applying");
+        verify(pipelineExecutionService).submitArtifactChain(RUN_ID, "usecase", "usecase");
+    }
+
+    @Test
+    @DisplayName("Тип, где решения обязательны, с несмаппированными частями не применяется")
+    void rejectsUnresolvedPartsWhereDecisionsAreRequired() {
+        givenRun("usecase", List.of("step-1"));
+        when(manualOperations.resolutionRequiredForApply("usecase")).thenReturn(true);
 
         assertThatThrownBy(() -> service.apply(RUN_ID, null))
                 .isInstanceOf(PipelineRunUnresolvedPartsException.class);

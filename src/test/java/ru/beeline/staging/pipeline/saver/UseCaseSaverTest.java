@@ -1,5 +1,6 @@
 package ru.beeline.staging.pipeline.saver;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.BeforeEach;
@@ -7,6 +8,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import ru.beeline.staging.domain.ArtifactBatch;
+import ru.beeline.staging.domain.PipelineRun;
 import ru.beeline.staging.domain.canonical.ContainerVersion;
 import ru.beeline.staging.domain.canonical.InterfaceVersion;
 import ru.beeline.staging.domain.canonical.OperationVersion;
@@ -15,6 +17,7 @@ import ru.beeline.staging.dto.notice.ArtifactNotice;
 import ru.beeline.staging.dto.notice.SaveResult;
 import ru.beeline.staging.pipeline.transformer.E2ESequenceSnapshot;
 import ru.beeline.staging.pipeline.transformer.UseCaseSnapshot;
+import ru.beeline.staging.repository.PipelineRunRepository;
 import ru.beeline.staging.repository.UseCaseCanonicalRepository;
 import ru.beeline.staging.repository.UseCaseCanonicalRepository.StepVersionRow;
 import ru.beeline.staging.repository.UseCaseLandscapeRepository;
@@ -23,6 +26,7 @@ import ru.beeline.staging.service.RunBranchResolver;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -48,6 +52,7 @@ class UseCaseSaverTest {
     private UseCaseCanonicalRepository canonicalRepository;
     private OperationMatchService operationMatchService;
     private PipelineRunService pipelineRunService;
+    private PipelineRunRepository pipelineRunRepository;
     private UseCaseSaver saver;
 
     @BeforeEach
@@ -82,8 +87,11 @@ class UseCaseSaverTest {
                 any(), any(), any(), any(), anyLong(), any(), anyString(), any(), any(), any()))
                 .thenReturn(operationVersion(102L, null));
 
+        pipelineRunRepository = mock(PipelineRunRepository.class);
+
         saver = new UseCaseSaver(canonicalRepository, landscapeRepository, productMatchService, containerMatchService,
-                interfaceMatchService, operationMatchService, pipelineRunService, runBranchResolver, objectMapper);
+                interfaceMatchService, operationMatchService, pipelineRunService, runBranchResolver,
+                pipelineRunRepository, objectMapper);
     }
 
     @Test
@@ -139,6 +147,46 @@ class UseCaseSaverTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("canonical_snapshot_json");
         verify(canonicalRepository, never()).findOrCreateUseCase(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("После записи канона в draft_json дописываются operationVersionId операций и stepVersionId шагов")
+    void linksTheDraftToTheCanon() throws Exception {
+        PipelineRun run = new PipelineRun();
+        run.setId(RUN_ID);
+        run.setDraftJson("""
+                {"operations":[
+                  {"operationId":"O-01","extUid":"op-matched","partIds":["P-01"]},
+                  {"operationId":"O-02","extUid":"op-unmatched","partIds":["P-02"]},
+                  {"operationId":"O-03","toAlias":"crm","partIds":[]}],
+                 "steps":[{"partId":"P-01","operationId":"O-01"},{"partId":"P-02","operationId":"O-02"}]}
+                """);
+        when(pipelineRunRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
+        when(canonicalRepository.insertStepVersion(any())).thenReturn(501L, 502L);
+
+        saver.save("UC-001", "usecase", RAW_DATA_REF_ID, RUN_ID, snapshot());
+
+        ArgumentCaptor<String> draft = ArgumentCaptor.forClass(String.class);
+        verify(pipelineRunRepository).saveDraftJson(eq(RUN_ID), draft.capture());
+        JsonNode saved = objectMapper.readTree(draft.getValue());
+        assertThat(saved.at("/operations/0/operationVersionId").asLong()).isEqualTo(101L);
+        assertThat(saved.at("/operations/1/operationVersionId").asLong()).isEqualTo(102L);
+        assertThat(saved.at("/operations/2/operationVersionId").isMissingNode()).isTrue();
+        assertThat(saved.at("/steps/0/stepVersionId").asLong()).isEqualTo(501L);
+        assertThat(saved.at("/steps/1/stepVersionId").asLong()).isEqualTo(502L);
+    }
+
+    @Test
+    @DisplayName("Запуск без draft_json — канон пишется как раньше, draft_json не создаётся")
+    void skipsTheDraftWhenThereIsNone() throws Exception {
+        PipelineRun run = new PipelineRun();
+        run.setId(RUN_ID);
+        when(pipelineRunRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
+
+        saver.save("UC-001", "usecase", RAW_DATA_REF_ID, RUN_ID, snapshot());
+
+        verify(canonicalRepository, times(2)).insertStepVersion(any());
+        verify(pipelineRunRepository, never()).saveDraftJson(anyLong(), anyString());
     }
 
     private static OperationVersion operationVersion(Long id, Integer connectionOperationId) {

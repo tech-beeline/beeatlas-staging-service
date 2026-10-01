@@ -54,6 +54,11 @@ public class ManualOperations {
         return handler == null || handler.pauseRequired(runId);
     }
 
+    public boolean resolutionRequiredForApply(String artifactType) {
+        ArtifactManualOperations handler = registry.get(artifactType);
+        return handler == null || handler.resolutionRequiredForApply();
+    }
+
     public List<String> unmappedParts(String artifactType, Long runId) {
         ArtifactManualOperations handler = registry.get(artifactType);
         return handler == null ? List.of() : handler.unmappedParts(runId);

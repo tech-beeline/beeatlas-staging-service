@@ -372,7 +372,7 @@ public class PlantUmlE2eDecomposer {
         return declaredKind == null || "PARTICIPANT".equalsIgnoreCase(declaredKind);
     }
 
-    static String interfaceCode(String method, String path) {
+    public static String interfaceCode(String method, String path) {
         CRC32 crc32 = new CRC32();
         crc32.update((method + path).getBytes(StandardCharsets.UTF_8));
         return String.format("%08x", crc32.getValue());
@@ -402,7 +402,7 @@ public class PlantUmlE2eDecomposer {
         return attributes;
     }
 
-    static String operationUid(String productCode, String interfaceCode, String method, String path) {
+    public static String operationUid(String productCode, String interfaceCode, String method, String path) {
         String seed = productCode + " " + interfaceCode + " " + method + " " + path;
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(seed.getBytes(StandardCharsets.UTF_8));

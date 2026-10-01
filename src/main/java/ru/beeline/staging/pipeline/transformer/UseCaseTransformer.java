@@ -9,8 +9,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import ru.beeline.staging.client.ProductServiceClient;
+import ru.beeline.staging.dto.e2e.E2ePlantUmlPauseContext;
 import ru.beeline.staging.dto.notice.ArtifactNotice;
 import ru.beeline.staging.dto.notice.TransformResult;
+import ru.beeline.staging.dto.usecase.UseCaseDraft;
 import ru.beeline.staging.e2e.CmdbAliasLookup;
 import ru.beeline.staging.e2e.OperationCall;
 import ru.beeline.staging.e2e.ParseOutcome;
@@ -96,19 +98,93 @@ public class UseCaseTransformer implements ArtifactTransformer {
         }
 
         build(snapshot, calls, matchByKey, notices);
-        log.info("stage=transformer, module={}, uid={}, branch={}, steps={}, matched={}",
+        UseCaseDraft draft = draft(snapshot, branch, diagram, resolved, calls, matchByKey);
+        log.info("stage=transformer, module={}, uid={}, branch={}, steps={}, matched={}, draftOperations={}",
                 MODULE_CODE, artifactUid, branch, snapshot.getSteps().size(),
                 snapshot.getEntities().getOperations().stream()
-                        .filter(o -> o.getConnectionOperationId() != null).count());
-        return TransformResult.of(snapshot, notices);
+                        .filter(o -> o.getConnectionOperationId() != null).count(),
+                draft.operations().size());
+        return TransformResult.of(snapshot, notices, draft);
+    }
+
+    private UseCaseDraft draft(UseCaseSnapshot snapshot, String branch, ParsedDiagram diagram,
+                               Map<String, CmdbAliasLookup.ResolvedParticipant> resolved, List<Call> calls,
+                               Map<String, MatchedArchOperation> matchByKey) {
+        UseCaseSnapshot.Header header = snapshot.getUsecase();
+        List<UseCaseDraft.Participant> participants = new ArrayList<>();
+        for (ParsedDiagram.Participant participant : diagram.participants()) {
+            CmdbAliasLookup.ResolvedParticipant product = resolved.get(participant.alias());
+            participants.add(new UseCaseDraft.Participant(participant.alias(), participant.name(), product != null,
+                    product == null ? null : productCodeOf(product), product == null ? null : product.name()));
+        }
+
+        Map<String, String> reasonByPart = new HashMap<>();
+        snapshot.getSteps().forEach(step -> {
+            if (step.getReason() != null) {
+                reasonByPart.put(step.getPartId(), step.getReason());
+            }
+        });
+
+        Map<String, UseCaseDraft.Operation> operations = new LinkedHashMap<>();
+        List<UseCaseDraft.Step> steps = new ArrayList<>();
+        for (Call call : calls) {
+            String key = call.message().toAlias() + "|" + call.method() + "|" + call.path();
+            UseCaseDraft.Operation operation = operations.get(key);
+            if (operation == null) {
+                operation = draftOperation(String.format("O-%02d", operations.size() + 1), call, matchByKey,
+                        reasonByPart.get(call.partId()));
+                operations.put(key, operation);
+            }
+            operation.partIds().add(call.partId());
+            steps.add(new UseCaseDraft.Step(call.partId(), call.seq(), call.scenarioType(), call.stepType(),
+                    call.message().label(), call.message().fromAlias(), call.message().toAlias(),
+                    operation.operationId(), null));
+        }
+
+        return new UseCaseDraft(new UseCaseDraft.Header(header.getCode(), header.getName(), header.getBiStepCode(),
+                header.getProjectCode(), branch), participants, new ArrayList<>(operations.values()), steps);
+    }
+
+    private UseCaseDraft.Operation draftOperation(String operationId, Call call,
+                                                  Map<String, MatchedArchOperation> matchByKey, String reason) {
+        String productCode = call.productCode();
+        MatchedArchOperation match = productCode == null ? null
+                : matchByKey.get(matchKey(productCode, call.path(), call.method()));
+        boolean matched = isMatched(match);
+        String interfaceCode = productCode == null ? null
+                : PlantUmlE2eDecomposer.interfaceCode(call.method(), call.path());
+        String extUid = productCode == null ? null
+                : PlantUmlE2eDecomposer.operationUid(productCode, interfaceCode, call.method(), call.path());
+        return new UseCaseDraft.Operation(operationId, call.message().toAlias(), call.method(), call.path(),
+                UNKNOWN_TYPE.equals(call.method()), productCode, interfaceCode, extUid,
+                matched ? matchOf(match) : E2ePlantUmlPauseContext.Match.of(E2ePlantUmlPauseContext.NOT_FOUND),
+                matched ? null : reason, new ArrayList<>(), null);
+    }
+
+    private static E2ePlantUmlPauseContext.Match matchOf(MatchedArchOperation match) {
+        return new E2ePlantUmlPauseContext.Match(E2ePlantUmlPauseContext.MATCHED, match.getId(),
+                match.getName(), match.getType(),
+                match.getInterfaceObj() != null ? match.getInterfaceObj().getCode() : null,
+                match.getInterfaceObj() != null ? match.getInterfaceObj().getName() : null,
+                match.getContainer() != null ? match.getContainer().getCode() : null,
+                match.getContainer() != null ? match.getContainer().getName() : null,
+                match.getProduct() != null ? match.getProduct().getAlias() : null,
+                match.getProduct() != null ? match.getProduct().getName() : null);
+    }
+
+    private static boolean isMatched(MatchedArchOperation match) {
+        return match != null && match.getInterfaceObj() != null && match.getInterfaceObj().getCode() != null;
+    }
+
+    private static String productCodeOf(CmdbAliasLookup.ResolvedParticipant participant) {
+        return participant.productAlias() != null ? participant.productAlias() : participant.alias();
     }
 
     private record Call(ParsedDiagram.Message message, String partId, int seq, String scenarioType, String stepType,
                         String method, String path, CmdbAliasLookup.ResolvedParticipant receiver) {
 
         String productCode() {
-            return receiver == null ? null
-                    : (receiver.productAlias() != null ? receiver.productAlias() : receiver.alias());
+            return receiver == null ? null : productCodeOf(receiver);
         }
     }
 
@@ -191,8 +267,7 @@ public class UseCaseTransformer implements ArtifactTransformer {
             }
 
             MatchedArchOperation match = matchByKey.get(matchKey(call.productCode(), call.path(), call.method()));
-            boolean matched = match != null && match.getInterfaceObj() != null
-                    && match.getInterfaceObj().getCode() != null;
+            boolean matched = isMatched(match);
 
             String productUid = call.productCode();
             String containerUid = productUid;

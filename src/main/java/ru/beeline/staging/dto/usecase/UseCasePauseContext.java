@@ -5,53 +5,51 @@
 package ru.beeline.staging.dto.usecase;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import ru.beeline.staging.dto.e2e.E2ePlantUmlPauseContext;
 
 import java.util.List;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record UseCasePauseContext(
-        Header usecase,
-        String branch,
-        List<Part> mapped,
-        List<Part> unmapped) {
+public record UseCasePauseContext(Header usecase, String branch, List<Participant> participants,
+                                  List<Operation> operations) {
+
+    public static final String MATCHED = "matched";
+    public static final String ARCHITECT_SPECIFIED = "architect_specified";
+    public static final String PLANNED = "planned";
+    public static final String UNMAPPED = "unmapped";
+    public static final String SOURCE_AUTO = "auto";
+    public static final String SOURCE_CMDB = "cmdb";
+    public static final String SOURCE_ARCHITECT = "architect_decision";
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Header(String code, String name, String biStepCode, String projectCode) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Part(
-            String partId,
-            Integer seq,
-            String scenarioType,
-            String stepType,
-            String name,
-            String callStatus,
-            Target target,
-            ConnectionOperation connectionOperation,
-            String reason,
-            String suggestion) {
+    public record Participant(String alias, String name, boolean resolved, String productAlias, String productName,
+                              String source) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Target(
-            Long stepVersionId,
-            Long operationVersionId,
-            String type,
-            String name,
-            String productAlias,
-            String interfaceCode) {
+    public record Operation(String operationId, String toAlias, String type, String path, boolean unknown,
+                            String status, String source, String reason, String suggestion,
+                            OperationVersion operation, ConnectionOperation connectionOperation,
+                            E2ePlantUmlPauseContext.Match candidate, List<Step> steps) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record ConnectionOperation(
-            Integer id,
-            String operationType,
-            String operationName,
-            String interfaceCode,
-            String containerCode,
-            String productAlias) {
+    public record OperationVersion(Long operationVersionId, String name, String type, String interfaceCode,
+                                   String interfaceName, String containerCode, String productAlias,
+                                   String productName) {
+    }
 
-        public static final ConnectionOperation EMPTY = new ConnectionOperation(null, null, null, null, null, null);
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ConnectionOperation(Integer id, String operationType, String operationName, String interfaceCode,
+                                      String containerCode, String productAlias) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Step(String partId, Integer seq, String scenarioType, String stepType, String name,
+                       String fromAlias, Long stepVersionId) {
     }
 }

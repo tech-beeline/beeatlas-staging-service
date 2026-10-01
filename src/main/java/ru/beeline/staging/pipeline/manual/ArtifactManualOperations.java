@@ -21,5 +21,9 @@ public interface ArtifactManualOperations {
 
     List<String> unmappedParts(Long runId);
 
+    default boolean resolutionRequiredForApply() {
+        return true;
+    }
+
     void applyDecision(Long runId, ImportDecision decision);
 }

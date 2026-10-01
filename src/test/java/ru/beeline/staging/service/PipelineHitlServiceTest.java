@@ -1,5 +1,6 @@
 package ru.beeline.staging.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,12 +12,15 @@ import ru.beeline.staging.dto.pipelinerun.ApplyPipelineRunResponse;
 import ru.beeline.staging.dto.pipelinerun.CancelPipelineRunResponse;
 import ru.beeline.staging.dto.pipelinerun.PipelineRunDecisionsRequest;
 import ru.beeline.staging.dto.pipelinerun.PipelineRunDecisionsResponse;
+import ru.beeline.staging.dto.pipelinerun.UseCaseMappingRequest;
+import ru.beeline.staging.dto.pipelinerun.UseCaseMappingResponse;
 import ru.beeline.staging.dto.usecase.ImportDecision;
 import ru.beeline.staging.exception.PipelineRunBadRequestException;
 import ru.beeline.staging.exception.PipelineRunConflictException;
 import ru.beeline.staging.exception.PipelineRunNotFoundException;
 import ru.beeline.staging.exception.PipelineRunUnresolvedPartsException;
 import ru.beeline.staging.pipeline.manual.ManualOperations;
+import ru.beeline.staging.pipeline.manual.UseCaseMappingService;
 import ru.beeline.staging.repository.ImportDecisionRepository;
 import ru.beeline.staging.repository.PipelineRunRepository;
 
@@ -32,6 +36,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class PipelineHitlServiceTest {
@@ -44,6 +49,7 @@ class PipelineHitlServiceTest {
     private PipelineExecutionService pipelineExecutionService;
     private SimpleMeterRegistry meterRegistry;
     private ManualOperations manualOperations;
+    private UseCaseMappingService mappingService;
     private PipelineHitlService service;
 
     @BeforeEach
@@ -53,8 +59,131 @@ class PipelineHitlServiceTest {
         pipelineExecutionService = mock(PipelineExecutionService.class);
         meterRegistry = new SimpleMeterRegistry();
         manualOperations = mock(ManualOperations.class);
+        mappingService = mock(UseCaseMappingService.class);
         service = new PipelineHitlService(pipelineRunRepository, importDecisionRepository, pipelineExecutionService,
-                meterRegistry, manualOperations);
+                meterRegistry, manualOperations, mappingService);
+    }
+
+    @Test
+    @DisplayName("usecase-mappings: решение применяется, запуск в reviewing, в ответе актуальный result")
+    void appliesAUseCaseMapping() {
+        givenRun("awaiting_review");
+        when(pipelineRunRepository.markReviewing(RUN_ID)).thenReturn(1);
+        JsonNode result = objectMapper.createObjectNode().put("branch", "main");
+        when(manualOperations.pauseContext("usecase", RUN_ID)).thenReturn(result);
+        UseCaseMappingRequest request = mappingPlanned("O-02");
+
+        UseCaseMappingResponse response = service.mapUseCase(RUN_ID, request);
+
+        verify(mappingService).apply(any(PipelineRun.class), eq(request));
+        assertThat(response.runId()).isEqualTo(RUN_ID);
+        assertThat(response.status()).isEqualTo("reviewing");
+        assertThat(response.result()).isEqualTo(result);
+    }
+
+    @Test
+    @DisplayName("usecase-mappings: запуск не usecase — 400")
+    void rejectsMappingForAnotherArtifactType() {
+        givenRun("awaiting_review", "e2e-plantuml");
+
+        assertThatThrownBy(() -> service.mapUseCase(RUN_ID, mappingPlanned("O-02")))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessage("Сопоставления поддерживаются только для usecase: artifactType=e2e-plantuml");
+        verifyNoInteractions(mappingService);
+    }
+
+    @Test
+    @DisplayName("usecase-mappings: запуск не на паузе — 409")
+    void rejectsMappingOutsideThePause() {
+        givenRun("completed");
+
+        assertThatThrownBy(() -> service.mapUseCase(RUN_ID, mappingPlanned("O-02")))
+                .isInstanceOf(PipelineRunConflictException.class)
+                .hasMessage("Запуск в статусе completed — принимать решения нельзя: runId=7788");
+        verifyNoInteractions(mappingService);
+    }
+
+    @Test
+    @DisplayName("usecase-mappings: недопустимый тип решения — 400")
+    void rejectsAnUnknownMappingType() {
+        givenRun("awaiting_review");
+        UseCaseMappingRequest request = mappingPlanned("O-02");
+        request.setType("create_new");
+
+        assertThatThrownBy(() -> service.mapUseCase(RUN_ID, request))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessage("Недопустимый тип решения create_new: допустимы map_existing, planned, product");
+        verifyNoInteractions(mappingService);
+    }
+
+    @Test
+    @DisplayName("usecase-mappings: пустое тело — 400")
+    void rejectsAnEmptyMapping() {
+        givenRun("awaiting_review");
+
+        assertThatThrownBy(() -> service.mapUseCase(RUN_ID, null))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessage("Недопустимый тип решения null: допустимы map_existing, planned, product");
+    }
+
+    @Test
+    @DisplayName("usecase-mappings: map_existing и planned без operationId — 400")
+    void rejectsAMappingWithoutAnOperationId() {
+        givenRun("awaiting_review");
+
+        assertThatThrownBy(() -> service.mapUseCase(RUN_ID, mappingPlanned(" ")))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessage("Поле operationId обязательно для map_existing и planned");
+    }
+
+    @Test
+    @DisplayName("usecase-mappings: map_existing без продукта, типа или path операции — 400")
+    void rejectsMapExistingWithoutTheOperation() {
+        givenRun("awaiting_review");
+        UseCaseMappingRequest request = new UseCaseMappingRequest();
+        request.setType("map_existing");
+        request.setOperationId("O-02");
+        UseCaseMappingRequest.Operation operation = new UseCaseMappingRequest.Operation();
+        operation.setProductAlias("BC-2");
+        operation.setType("POST");
+        request.setOperation(operation);
+
+        assertThatThrownBy(() -> service.mapUseCase(RUN_ID, request))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessage("Для map_existing требуются operation.productAlias, operation.type и operation.path");
+    }
+
+    @Test
+    @DisplayName("usecase-mappings: product без участника или продукта — 400")
+    void rejectsAProductMappingWithoutTheParticipant() {
+        givenRun("awaiting_review");
+        UseCaseMappingRequest request = new UseCaseMappingRequest();
+        request.setType("product");
+        request.setProductAlias("BC-7");
+
+        assertThatThrownBy(() -> service.mapUseCase(RUN_ID, request))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessage("Для product требуются participant и productAlias");
+    }
+
+    @Test
+    @DisplayName("Apply usecase с несопоставленными операциями — запуск идёт дальше")
+    void appliesAUseCaseWithUnresolvedParts() {
+        givenRun("reviewing");
+        when(manualOperations.resolutionRequiredForApply("usecase")).thenReturn(false);
+        when(pipelineRunRepository.markApplying(RUN_ID)).thenReturn(1);
+
+        ApplyPipelineRunResponse response = service.apply(RUN_ID, null);
+
+        assertThat(response.status()).isEqualTo("applying");
+        verify(pipelineExecutionService).submitArtifactChain(RUN_ID, "usecase", "usecase");
+    }
+
+    private UseCaseMappingRequest mappingPlanned(String operationId) {
+        UseCaseMappingRequest request = new UseCaseMappingRequest();
+        request.setType("planned");
+        request.setOperationId(operationId);
+        return request;
     }
 
     @Test
@@ -204,9 +333,10 @@ class PipelineHitlServiceTest {
     }
 
     @Test
-    @DisplayName("Apply при нерешённых частях — 409 со списком unresolvedParts, цепочка не продолжается")
+    @DisplayName("Apply при нерешённых частях там, где решения обязательны, — 409 со списком unresolvedParts")
     void rejectsApplyWithUnresolvedParts() {
         givenRun("reviewing");
+        when(manualOperations.resolutionRequiredForApply("usecase")).thenReturn(true);
         when(importDecisionRepository.findByRunId(RUN_ID)).thenReturn(List.of(
                 new ImportDecision(1L, RUN_ID, "P-02", "map_existing", "{}", null)));
 
@@ -304,10 +434,14 @@ class PipelineHitlServiceTest {
     }
 
     private void givenRun(String status) {
+        givenRun(status, "usecase");
+    }
+
+    private void givenRun(String status, String artifactType) {
         PipelineRun run = new PipelineRun();
         run.setId(RUN_ID);
         run.setStatus(status);
-        run.setArtifactType("usecase");
+        run.setArtifactType(artifactType);
         run.setArtifactUid("UC-001");
         when(pipelineRunRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
         when(manualOperations.unmappedParts("usecase", RUN_ID)).thenReturn(List.of("P-02", "P-03"));

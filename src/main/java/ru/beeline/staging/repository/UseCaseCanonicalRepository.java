@@ -27,7 +27,8 @@ public class UseCaseCanonicalRepository {
     public record StepRow(Long id, String extUid, String name, Integer seq, String scenarioType, String callStatus,
                           String stepType, String jsonData, Long calleeOperationVersionId, String operationName,
                           String operationType, Integer connectionOperationId, String matchedOperationJson,
-                          String interfaceCode, String containerCode, String productAlias) {
+                          String interfaceCode, String containerCode, String productAlias, String interfaceName,
+                          String productName) {
     }
 
     private static final String INSERT_USECASE = """
@@ -64,7 +65,8 @@ public class UseCaseCanonicalRepository {
                    s.json_data::text AS json_data, s.callee_operation_version_id,
                    ov.name AS operation_name, ov.json_data ->> 'type' AS operation_type,
                    ov.connection_operation_id, ov.json_data -> 'matched_operation' AS matched_operation,
-                   i.uid AS interface_code, c.uid AS container_code, p.uid AS product_alias
+                   i.uid AS interface_code, c.uid AS container_code, p.uid AS product_alias,
+                   iv.name AS interface_name, pv.name AS product_name
               FROM staging.usecase_step_versions s
               LEFT JOIN staging.operation_versions ov ON ov.id = s.callee_operation_version_id
               LEFT JOIN staging.interface_versions iv ON iv.id = ov.interface_version_id
@@ -84,6 +86,14 @@ public class UseCaseCanonicalRepository {
              WHERE id = ?
             """;
 
+    private static final String UPDATE_STEP_OPERATION = """
+            UPDATE staging.usecase_step_versions
+               SET callee_operation_version_id = ?,
+                   call_status = NULL,
+                   json_data = COALESCE(json_data, '{}'::jsonb) || CAST(? AS jsonb)
+             WHERE id = ?
+            """;
+
     private static final RowMapper<StepRow> STEP_MAPPER = (rs, rowNum) -> new StepRow(
             rs.getLong("id"),
             rs.getString("ext_uid"),
@@ -100,7 +110,9 @@ public class UseCaseCanonicalRepository {
             rs.getString("matched_operation"),
             rs.getString("interface_code"),
             rs.getString("container_code"),
-            rs.getString("product_alias"));
+            rs.getString("product_alias"),
+            rs.getString("interface_name"),
+            rs.getString("product_name"));
 
     private final JdbcTemplate stagingJdbcTemplate;
 
@@ -147,5 +159,10 @@ public class UseCaseCanonicalRepository {
     public int updateStepDecision(Long stepId, String callStatus, String jsonPatch) {
         return stagingJdbcTemplate.update(UPDATE_STEP_DECISION,
                 callStatus, jsonPatch == null ? "{}" : jsonPatch, stepId);
+    }
+
+    public int updateStepOperation(Long stepId, Long calleeOperationVersionId, String jsonPatch) {
+        return stagingJdbcTemplate.update(UPDATE_STEP_OPERATION,
+                calleeOperationVersionId, jsonPatch == null ? "{}" : jsonPatch, stepId);
     }
 }
