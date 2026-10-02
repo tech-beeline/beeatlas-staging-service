@@ -126,6 +126,7 @@ public class UseCaseTransformer implements ArtifactTransformer {
         });
 
         Map<String, UseCaseDraft.Operation> operations = new LinkedHashMap<>();
+        Map<String, String> activeOperationByAlias = new HashMap<>();
         List<UseCaseDraft.Step> steps = new ArrayList<>();
         for (Call call : calls) {
             String key = call.message().toAlias() + "|" + call.method() + "|" + call.path();
@@ -138,7 +139,8 @@ public class UseCaseTransformer implements ArtifactTransformer {
             operation.partIds().add(call.partId());
             steps.add(new UseCaseDraft.Step(call.partId(), call.seq(), call.scenarioType(), call.stepType(),
                     call.message().label(), call.message().fromAlias(), call.message().toAlias(),
-                    operation.operationId(), null));
+                    operation.operationId(), null, activeOperationByAlias.get(call.message().fromAlias())));
+            activeOperationByAlias.put(call.message().toAlias(), operation.operationId());
         }
 
         return new UseCaseDraft(new UseCaseDraft.Header(header.getCode(), header.getName(), header.getBiStepCode(),

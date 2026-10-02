@@ -14,20 +14,20 @@ import ru.beeline.staging.repository.UseCaseCanonicalRepository.UseCaseVersionRo
 
 import java.util.List;
 
-final class UseCaseReviewFixture {
+public final class UseCaseReviewFixture {
 
-    static final long RUN_ID = 42L;
-    static final long RAW_DATA_REF_ID = 420L;
-    static final long USECASE_VERSION_ID = 10L;
-    static final String UID = "UC-PAY";
+    public static final long RUN_ID = 42L;
+    public static final long RAW_DATA_REF_ID = 420L;
+    public static final long USECASE_VERSION_ID = 10L;
+    public static final String UID = "UC-PAY";
 
-    static final String MATCHED_OPERATION_JSON = "{\"operationId\":123,\"name\":\"/api/v1/payments\",\"type\":\"POST\","
+    public static final String MATCHED_OPERATION_JSON = "{\"operationId\":123,\"name\":\"/api/v1/payments\",\"type\":\"POST\","
             + "\"interfaceCode\":\"payments-api\",\"containerCode\":\"payments\",\"productAlias\":\"BC-2\"}";
 
     private UseCaseReviewFixture() {
     }
 
-    static PipelineRun run(ObjectMapper objectMapper) throws Exception {
+    public static PipelineRun run(ObjectMapper objectMapper) throws Exception {
         PipelineRun run = new PipelineRun();
         run.setId(RUN_ID);
         run.setArtifactType("usecase");
@@ -38,12 +38,12 @@ final class UseCaseReviewFixture {
         return run;
     }
 
-    static UseCaseVersionRow version() {
+    public static UseCaseVersionRow version() {
         return new UseCaseVersionRow(USECASE_VERSION_ID, 1L, UID, "Оплата заказа", "PRJ-1", "main",
                 "{\"bi_step_code\":\"BI-12\"}");
     }
 
-    static UseCaseDraft draft() {
+    public static UseCaseDraft draft() {
         return new UseCaseDraft(
                 new UseCaseDraft.Header(UID, "Оплата заказа", "BI-12", "PRJ-1", "main"),
                 List.of(
@@ -69,18 +69,18 @@ final class UseCaseReviewFixture {
                                 List.of("P-05"), 4571L)),
                 List.of(
                         new UseCaseDraft.Step("P-01", 1, "main", "action", "POST /api/v1/payments", "front", "pay",
-                                "O-01", 890L),
+                                "O-01", 890L, null),
                         new UseCaseDraft.Step("P-02", 2, "main", "action", "POST /api/v1/refunds", "front", "pay",
-                                "O-02", 891L),
+                                "O-02", 891L, null),
                         new UseCaseDraft.Step("P-03", 3, "main", "action", "POST /api/v1/clients/notify", "pay", "crm",
-                                "O-03", 892L),
+                                "O-03", 892L, "O-02"),
                         new UseCaseDraft.Step("P-04", 4, "alternative", "condition", "POST /api/v1/payments", "front",
-                                "pay", "O-01", 893L),
+                                "pay", "O-01", 893L, null),
                         new UseCaseDraft.Step("P-05", 5, "main", "action", "GET /api/v1/payments/{id}/receipt", "front",
-                                "pay", "O-04", 894L)));
+                                "pay", "O-04", 894L, null)));
     }
 
-    static List<StepRow> steps() {
+    public static List<StepRow> steps() {
         return List.of(
                 paymentsStep(890L, "P-01", 1, "confirmed", MATCHED_OPERATION_JSON),
                 new StepRow(891L, "P-02", "POST /api/v1/refunds", 2, "main", null, "action",
@@ -96,14 +96,14 @@ final class UseCaseReviewFixture {
                         "GET /api/v1/payments/{id}/receipt", "Payments"));
     }
 
-    static StepRow paymentsStep(Long id, String partId, int seq, String callStatus, String matchedOperationJson) {
+    public static StepRow paymentsStep(Long id, String partId, int seq, String callStatus, String matchedOperationJson) {
         return new StepRow(id, partId, "POST /api/v1/payments", seq, partId.equals("P-04") ? "alternative" : "main",
                 callStatus, partId.equals("P-04") ? "condition" : "action", "{\"operation_code\":\"/api/v1/payments\"}",
                 4567L, "/api/v1/payments", "POST", 123, matchedOperationJson, "5f1c2a90", "BC-2", "BC-2",
                 "POST /api/v1/payments", "Payments");
     }
 
-    static OperationVersion operationVersion(Long id, Integer connectionOperationId, String jsonData) {
+    public static OperationVersion operationVersion(Long id, Integer connectionOperationId, String jsonData) {
         OperationVersion version = new OperationVersion();
         version.setId(id);
         version.setConnectionOperationId(connectionOperationId);

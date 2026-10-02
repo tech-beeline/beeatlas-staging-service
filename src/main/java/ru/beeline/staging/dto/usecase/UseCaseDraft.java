@@ -36,6 +36,7 @@ public record UseCaseDraft(Header usecase, List<Participant> participants, List<
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Step(String partId, Integer seq, String scenarioType, String stepType, String name,
-                       String fromAlias, String toAlias, String operationId, Long stepVersionId) {
+                       String fromAlias, String toAlias, String operationId, Long stepVersionId,
+                       String callerOperationId) {
     }
 }

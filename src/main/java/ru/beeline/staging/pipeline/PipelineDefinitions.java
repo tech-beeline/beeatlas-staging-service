@@ -19,6 +19,7 @@ import ru.beeline.staging.pipeline.preadapter.MetricQueriesPreAdapter;
 import ru.beeline.staging.pipeline.publisher.E2ePublisher;
 import ru.beeline.staging.pipeline.publisher.MetricQueriesPublisher;
 import ru.beeline.staging.pipeline.publisher.NoopPublisher;
+import ru.beeline.staging.pipeline.publisher.UseCasePublisher;
 import ru.beeline.staging.pipeline.preadapter.SparxE2EPreAdapter;
 import ru.beeline.staging.pipeline.preadapter.StructurizrSequencePreAdapter;
 import ru.beeline.staging.pipeline.saver.E2ECanonicalSaver;
@@ -54,7 +55,7 @@ public class PipelineDefinitions {
                                         "transformer", UseCaseTransformer.MODULE_CODE,
                                         "saver", UseCaseSaver.MODULE_CODE,
                                         "manual", MANUAL_MODULE_CODE,
-                                        "publisher", NoopPublisher.MODULE_CODE),
+                                        "publisher", UseCasePublisher.MODULE_CODE),
                         "e2e-plantuml", Map.of(
                                         "adapter", PlantUmlE2EAdapter.MODULE_CODE,
                                         "validator", PlantUmlE2EValidator.MODULE_CODE,

@@ -280,6 +280,20 @@ class UseCaseTransformerTest {
     }
 
     @Test
+    @DisplayName("draft_json: вызывающая операция шага — последняя операция, пришедшая на вызывающего участника")
+    void tracksTheCallerOperation() {
+        UseCaseDraft draft = draft(List.of());
+
+        assertThat(draft.steps()).extracting(UseCaseDraft.Step::partId, UseCaseDraft.Step::callerOperationId)
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("P-01", null),
+                        org.assertj.core.groups.Tuple.tuple("P-02", null),
+                        org.assertj.core.groups.Tuple.tuple("P-03", "O-02"),
+                        org.assertj.core.groups.Tuple.tuple("P-04", null),
+                        org.assertj.core.groups.Tuple.tuple("P-05", null));
+    }
+
+    @Test
     @DisplayName("draft_json сериализуется и читается обратно; связи с каноном до saver пустые")
     void serializesDraft() throws Exception {
         UseCaseDraft draft = draft(List.of(match("BC-2", "/api/v1/payments", "POST")));
