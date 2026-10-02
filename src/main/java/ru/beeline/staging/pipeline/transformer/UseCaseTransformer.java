@@ -52,6 +52,7 @@ public class UseCaseTransformer implements ArtifactTransformer {
             "^(alt|else|loop|opt|par|group|critical|break)\\b.*");
     private static final String UNKNOWN_TYPE = OperationCall.UNKNOWN_TYPE;
     private static final String DEFAULT_PROTOCOL = "UNKNOWN";
+    private static final String SOURCE_AUTO = "auto";
 
     private final PlantUmlDiagramParser parser;
     private final CmdbAliasLookup       cmdbAliasLookup;
@@ -416,6 +417,7 @@ public class UseCaseTransformer implements ArtifactTransformer {
             attributes.put("productAlias", match.getProduct().getAlias());
             attributes.put("productName", match.getProduct().getName());
         }
+        attributes.put("source", SOURCE_AUTO);
         return attributes;
     }
 

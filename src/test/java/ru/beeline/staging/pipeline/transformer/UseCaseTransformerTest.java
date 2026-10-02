@@ -90,7 +90,8 @@ class UseCaseTransformerTest {
                 .satisfies(operation -> {
                     assertThat(operation.getConnectionOperationId()).isEqualTo(4242);
                     assertThat(operation.getConnectionInterfaceId()).isEqualTo(7);
-                    assertThat(operation.getMatchedOperation()).containsEntry("productAlias", "BC-2");
+                    assertThat(operation.getMatchedOperation()).containsEntry("productAlias", "BC-2")
+                            .containsEntry("source", "auto");
                 });
         assertThat(snapshot.getEntities().getProducts()).extracting(E2ESequenceSnapshot.ProductDraft::getUid)
                 .contains("BC-1", "BC-2");
