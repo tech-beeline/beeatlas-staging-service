@@ -82,7 +82,8 @@ class UseCasePublisherTest {
 
         Map<String, Object> summary = publisher.publish(ARTIFACT_UID, "usecase", RAW_DATA_REF_ID, RUN_ID);
 
-        assertThat(summary).containsEntry("published", false).containsKey("reason");
+        assertThat(summary).containsEntry("published", false).containsEntry("noDraftJson", true)
+                .containsEntry("reason", "у запуска нет draft_json");
         verifyNoInteractions(projectClient);
     }
 
@@ -93,7 +94,8 @@ class UseCasePublisherTest {
 
         Map<String, Object> summary = publisher.publish(ARTIFACT_UID, "usecase", RAW_DATA_REF_ID, RUN_ID);
 
-        assertThat(summary).containsEntry("published", false);
+        assertThat(summary).containsEntry("published", false).containsEntry("noUseCaseVersion", true)
+                .containsEntry("reason", "для запуска не записана версия UseCase");
         verifyNoInteractions(projectClient);
     }
 

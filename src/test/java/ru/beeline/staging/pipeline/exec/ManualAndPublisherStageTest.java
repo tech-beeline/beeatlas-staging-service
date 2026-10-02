@@ -108,6 +108,22 @@ class ManualAndPublisherStageTest {
     }
 
     @Test
+    @DisplayName("Пропущенная публикация: причина в outputData стадии, флаг причины — в summary")
+    void publisherStageKeepsTheSkipReason() throws Exception {
+        givenRun("e2e-plantuml", "publishing");
+        ArtifactPublisher publisher = mock(ArtifactPublisher.class);
+        when(publisher.moduleCode()).thenReturn(E2ePublisher.MODULE_CODE);
+        when(publisher.publish(eq("E2E-001"), eq("e2e-plantuml"), eq(42L), eq(RUN_ID)))
+                .thenReturn(Map.of("published", false, "noDraftJson", true, "reason", "у запуска нет draft_json"));
+
+        publisherStage(publisher).execute(RUN_ID);
+
+        verify(pipelineRunService).completeStage(5L, "published=false reason=у запуска нет draft_json",
+                Map.of("published", false, "noDraftJson", true));
+        verify(pipelineRunService).completeRun(RUN_ID);
+    }
+
+    @Test
     @DisplayName("Отсутствие модуля публикации роняет стадию, а не тихо завершает прогон")
     void publisherStageFailsWhenTheModuleIsMissing() {
         givenRun("e2e-plantuml", "publishing");

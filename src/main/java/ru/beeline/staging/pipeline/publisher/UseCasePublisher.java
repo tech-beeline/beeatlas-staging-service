@@ -48,11 +48,11 @@ public class UseCasePublisher implements ArtifactPublisher {
 
         String draftJson = pipelineRunRepository.findById(runId).map(PipelineRun::getDraftJson).orElse(null);
         if (draftJson == null || draftJson.isBlank()) {
-            return skipped(artifactUid, "у запуска нет draft_json");
+            return skipped(artifactUid, "noDraftJson", "у запуска нет draft_json");
         }
         UseCaseVersionRow version = canonicalRepository.findVersionByRunId(runId).orElse(null);
         if (version == null) {
-            return skipped(artifactUid, "для запуска не записана версия UseCase");
+            return skipped(artifactUid, "noUseCaseVersion", "для запуска не записана версия UseCase");
         }
 
         UseCaseDraft draft = objectMapper.readValue(draftJson, UseCaseDraft.class);
@@ -71,10 +71,11 @@ public class UseCasePublisher implements ArtifactPublisher {
         return summary;
     }
 
-    private Map<String, Object> skipped(String artifactUid, String reason) {
+    private Map<String, Object> skipped(String artifactUid, String reasonFlag, String reason) {
         log.warn("stage=publisher, module={}, uid={} — публикация пропущена: {}", MODULE_CODE, artifactUid, reason);
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("published", false);
+        summary.put(reasonFlag, true);
         summary.put("reason", reason);
         return summary;
     }
