@@ -18,6 +18,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class E2eProductsPublisherTest {
@@ -27,6 +28,11 @@ class E2eProductsPublisherTest {
     private static final long RUN_ID = 1646875L;
     private static final String SCENARIO_JSON = """
             {"e2e":{"uid":"E2E-001","name":"Scenario","bi_step_code":null},"operation_relations":[]}
+            """;
+    private static final String MAPPED_SCENARIO_JSON = """
+            {"e2e":{"uid":"E2E-001","name":"Scenario","bi_step_code":"BI-12"},
+             "operations":[{"uid":"op-1","connection_operation_id":38310,"connection_interface_id":3647}],
+             "operation_relations":[{"related_operation_uid":"op-1","stereotype":"call"}]}
             """;
 
     private ActualE2eScenarioRepository actualE2eScenarioRepository;
@@ -67,6 +73,38 @@ class E2eProductsPublisherTest {
         publisher.publish(UID, "e2e-sequence", REF_ID, RUN_ID);
 
         verify(e2eProductsClient).upsertE2e(any(), eq(REF_ID), eq(RUN_ID), eq("SPARX"));
+    }
+
+    @Test
+    @DisplayName("e2e-sequence (Sparx) не синхронизирует связи шага BI с CX даже при сопоставленных корневых вызовах")
+    void doesNotSyncCxRelationsForSparx() {
+        when(actualE2eScenarioRepository.fetchActualScenarioRaw(UID, "e2e-sequence")).thenReturn(MAPPED_SCENARIO_JSON);
+
+        publisher.publish(UID, "e2e-sequence", REF_ID, RUN_ID);
+
+        verify(e2eProductsClient).upsertE2e(any(), eq(REF_ID), eq(RUN_ID), eq("SPARX"));
+        verifyNoInteractions(cxBiStepRelationsPublisher);
+        verify(artifactNoticeService, never()).saveNoticeInNewTransaction(anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("e2e-plantuml синхронизирует связи шага BI с CX после публикации в fdm-products")
+    void syncsCxRelationsForPlantUml() {
+        when(actualE2eScenarioRepository.fetchActualScenarioRaw(UID, "e2e-plantuml")).thenReturn(MAPPED_SCENARIO_JSON);
+
+        publisher.publish(UID, "e2e-plantuml", REF_ID, RUN_ID);
+
+        ArgumentCaptor<com.fasterxml.jackson.databind.JsonNode> root =
+                ArgumentCaptor.forClass(com.fasterxml.jackson.databind.JsonNode.class);
+        verify(cxBiStepRelationsPublisher).publish(root.capture(), eq(UID), eq(REF_ID), eq(RUN_ID));
+        assertThat(root.getValue().path("e2e").path("bi_step_code").asText()).isEqualTo("BI-12");
+    }
+
+    @Test
+    @DisplayName("Синхронизация связей с CX — только у источника PLANTUML")
+    void onlyPlantUmlSourceSyncsCxRelations() {
+        assertThat(E2ePublishSource.forArtifactType("e2e-plantuml").syncsCxBiStepRelations()).isTrue();
+        assertThat(E2ePublishSource.forArtifactType("e2e-sequence").syncsCxBiStepRelations()).isFalse();
     }
 
     @Test

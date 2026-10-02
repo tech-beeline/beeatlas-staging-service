@@ -63,7 +63,12 @@ public class E2eProductsPublisher {
             throw e;
         }
 
-        cxBiStepRelationsPublisher.publish(root, artifactUid, rawDataRefId, pipelineRunId);
+        if (source.syncsCxBiStepRelations()) {
+            cxBiStepRelationsPublisher.publish(root, artifactUid, rawDataRefId, pipelineRunId);
+        } else {
+            log.info("Синхронизация связей шага BI с cx-backend пропущена для uid={}, artifactType={}: "
+                    + "источник {} не ведёт эти связи", artifactUid, artifactType, source);
+        }
     }
 
     private void recordPublishFailure(String artifactUid, Long rawDataRefId, Long pipelineRunId, Exception e) {
