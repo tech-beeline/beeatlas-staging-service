@@ -211,12 +211,10 @@ public class PipelineHitlService {
         if (isBlank(request.getOperationId())) {
             throw new PipelineRunBadRequestException("Поле operationId обязательно для map_existing и planned");
         }
-        UseCaseMappingRequest.Operation operation = request.getOperation();
-        if (UseCaseMappingRequest.MAP_EXISTING.equals(type) && (operation == null
-                || isBlank(operation.getProductAlias()) || isBlank(operation.getType())
-                || isBlank(operation.getPath()))) {
+        UseCaseMappingRequest.ConnectionOperation connection = request.getConnectionOperation();
+        if (UseCaseMappingRequest.MAP_EXISTING.equals(type) && (connection == null || connection.getId() == null)) {
             throw new PipelineRunBadRequestException(
-                    "Для map_existing требуются operation.productAlias, operation.type и operation.path");
+                    "Для map_existing требуется connectionOperation.id — id выбранной операции fdm-products");
         }
     }
 

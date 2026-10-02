@@ -102,14 +102,15 @@ public class PipelineRunHitlController {
     @PostMapping("/{runId}/usecase-mappings")
     @Operation(summary = "Принять решение по сопоставлению UseCase",
             description = "Одно решение за запрос для запуска usecase на паузе. type=map_existing — операция "
-                    + "operationId привязывается к операции fdm-products, найденной по operation.productAlias, "
-                    + "operation.type и operation.path (call_status шагов операции — architect_specified); "
+                    + "operationId привязывается к операции fdm-products, которую выбрал пользователь: "
+                    + "connectionOperation.id (обязательно), interfaceId и поля для отображения "
+                    + "(call_status шагов операции — architect_specified); "
                     + "type=planned — операция operationId плановая, привязка к fdm-products снимается "
                     + "(call_status — planned); type=product — участнику participant указывается продукт "
                     + "productAlias, для его операций заводятся версии продукта, контейнера, интерфейса и операции, "
                     + "решение по ним принимается отдельно. Решение применяется ко всем шагам операции и "
                     + "переписывает канон запуска. Запуск переводится в reviewing, в ответе — актуальный result. "
-                    + "400 — некорректное решение, операция или продукт не найдены в fdm-products, у участника "
+                    + "400 — некорректное решение, продукт не найден в fdm-products, у участника "
                     + "нет продукта, запуск не usecase; 403 — решение принимает не автор запуска; 404 — запуск, "
                     + "операция или участник не найдены; 409 — запуск не в awaiting_review/reviewing или у него нет "
                     + "контекста сверки.")

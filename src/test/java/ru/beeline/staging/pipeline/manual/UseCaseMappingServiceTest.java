@@ -22,8 +22,6 @@ import ru.beeline.staging.pipeline.saver.InterfaceMatchService;
 import ru.beeline.staging.pipeline.saver.OperationMatchService;
 import ru.beeline.staging.pipeline.saver.ProductMatchService;
 import ru.beeline.staging.product.dto.ProductAliasSummary;
-import ru.beeline.staging.product.dto.search.MatchedArchOperation;
-import ru.beeline.staging.product.dto.search.OperationMatchCandidate;
 import ru.beeline.staging.repository.ArtifactBatchRepository;
 import ru.beeline.staging.repository.ImportDecisionRepository;
 import ru.beeline.staging.repository.UseCaseCanonicalRepository;
@@ -88,7 +86,6 @@ class UseCaseMappingServiceTest {
                 "{\"type\":\"POST\",\"matched_operation\":" + MATCHED_OPERATION_JSON + "}")));
         when(operationVersionRepository.findById(4570L)).thenReturn(Optional.of(operationVersion(4570L, null,
                 "{\"type\":\"POST\"}")));
-        when(productServiceClient.searchMatchedOperations(any())).thenReturn(List.of(archOperation(321, 77)));
 
         service = new UseCaseMappingService(canonicalRepository, operationVersionRepository, importDecisionRepository,
                 noticeService, productServiceClient, productMatchService, containerMatchService,
@@ -96,35 +93,44 @@ class UseCaseMappingServiceTest {
     }
 
     @Test
-    @DisplayName("Красная операция → существующая: поиск в fdm-products по продукту, типу и path, привязка в версии операции")
-    void mapsAnUnmappedOperationToAnExistingOne() {
-        service.apply(run, mapExisting("O-02", "BC-2", "POST", "/api/v1/refund"));
-
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<OperationMatchCandidate>> candidates = ArgumentCaptor.forClass(List.class);
-        verify(productServiceClient).searchMatchedOperations(candidates.capture());
-        assertThat(candidates.getValue()).singleElement().satisfies(candidate -> {
-            assertThat(candidate.getProductCode()).isEqualTo("BC-2");
-            assertThat(candidate.getMethodType()).isEqualTo("POST");
-            assertThat(candidate.getMethodName()).isEqualTo("/api/v1/refund");
-        });
+    @DisplayName("Красная операция → выбранная пользователем: id операции fdm-products ложится в версию операции, в продукты не ходим")
+    void mapsAnUnmappedOperationToTheChosenOne() {
+        service.apply(run, mapExisting("O-02", 321));
 
         OperationVersion saved = savedOperationVersion();
         assertThat(saved.getId()).isEqualTo(4570L);
         assertThat(saved.getConnectionOperationId()).isEqualTo(321);
         assertThat(saved.getConnectionInterfaceId()).isEqualTo(77);
         assertThat(saved.getJsonData()).contains("\"matched_operation\"").contains("\"operationId\":321")
+                .contains("\"name\":\"/api/v1/refund\"").contains("\"interfaceCode\":\"payments-api\"")
                 .contains("architect_decision").contains("\"type\":\"POST\"");
         verify(canonicalRepository).updateStepDecision(eq(891L), eq("architect_specified"), contains("321"));
-        verify(importDecisionRepository).upsert(eq(RUN_ID), eq("O-02"), eq("map_existing"),
-                contains("/api/v1/refund"), contains("321"));
+        verify(importDecisionRepository).upsert(eq(RUN_ID), eq("O-02"), eq("map_existing"), isNull(),
+                contains("\"id\":321"));
         assertThat(savedNotice().code()).isEqualTo("usecase.saver.decision.map_existing");
+        verifyNoInteractions(productServiceClient);
+    }
+
+    @Test
+    @DisplayName("Передан только id операции — привязка ставится, интерфейс fdm-products остаётся пустым")
+    void mapsByTheIdAlone() {
+        UseCaseMappingRequest request = mapExisting("O-02", 321);
+        UseCaseMappingRequest.ConnectionOperation connection = new UseCaseMappingRequest.ConnectionOperation();
+        connection.setId(321);
+        request.setConnectionOperation(connection);
+
+        service.apply(run, request);
+
+        OperationVersion saved = savedOperationVersion();
+        assertThat(saved.getConnectionOperationId()).isEqualTo(321);
+        assertThat(saved.getConnectionInterfaceId()).isNull();
+        assertThat(saved.getJsonData()).contains("\"operationId\":321").contains("architect_decision");
     }
 
     @Test
     @DisplayName("Зелёная операция перепривязывается, решение ложится на все шаги этой операции")
     void remapsAMatchedOperationForAllItsSteps() {
-        service.apply(run, mapExisting("O-01", "BC-2", "POST", "/api/v2/payments"));
+        service.apply(run, mapExisting("O-01", 321));
 
         OperationVersion saved = savedOperationVersion();
         assertThat(saved.getId()).isEqualTo(4567L);
@@ -230,25 +236,12 @@ class UseCaseMappingServiceTest {
     }
 
     @Test
-    @DisplayName("map_existing для операции участника без продукта — 400, в fdm-products не ходим")
+    @DisplayName("map_existing для операции участника без продукта — 400, канон не меняется")
     void rejectsMapExistingWithoutAProduct() {
-        assertThatThrownBy(() -> service.apply(run, mapExisting("O-03", "BC-7", "POST", "/api/v1/clients/notify")))
+        assertThatThrownBy(() -> service.apply(run, mapExisting("O-03", 321)))
                 .isInstanceOf(PipelineRunBadRequestException.class)
                 .hasMessage("У участника crm не определён продукт — сначала выберите продукт (type=product) "
                         + "или отметьте операцию O-03 как planned");
-        verify(productServiceClient, never()).searchMatchedOperations(any());
-    }
-
-    @Test
-    @DisplayName("Операция не найдена в fdm-products — 400, канон не меняется")
-    void rejectsAnOperationMissingInProducts() {
-        MatchedArchOperation notFound = new MatchedArchOperation();
-        notFound.setNotFound(true);
-        when(productServiceClient.searchMatchedOperations(any())).thenReturn(List.of(notFound));
-
-        assertThatThrownBy(() -> service.apply(run, mapExisting("O-02", "BC-2", "POST", "/api/v1/refund")))
-                .isInstanceOf(PipelineRunBadRequestException.class)
-                .hasMessage("Операция POST /api/v1/refund не найдена в архитектуре продукта BC-2");
         verify(operationVersionRepository, never()).save(any());
         verify(canonicalRepository, never()).updateStepDecision(anyLong(), anyString(), anyString());
     }
@@ -276,16 +269,19 @@ class UseCaseMappingServiceTest {
         return notices.getValue().get(0);
     }
 
-    private static UseCaseMappingRequest mapExisting(String operationId, String productAlias, String type,
-                                                     String path) {
+    private static UseCaseMappingRequest mapExisting(String operationId, int connectionOperationId) {
         UseCaseMappingRequest request = new UseCaseMappingRequest();
         request.setType("map_existing");
         request.setOperationId(operationId);
-        UseCaseMappingRequest.Operation operation = new UseCaseMappingRequest.Operation();
-        operation.setProductAlias(productAlias);
-        operation.setType(type);
-        operation.setPath(path);
-        request.setOperation(operation);
+        UseCaseMappingRequest.ConnectionOperation connection = new UseCaseMappingRequest.ConnectionOperation();
+        connection.setId(connectionOperationId);
+        connection.setInterfaceId(77);
+        connection.setOperationType("POST");
+        connection.setOperationName("/api/v1/refund");
+        connection.setInterfaceCode("payments-api");
+        connection.setContainerCode("payments");
+        connection.setProductAlias("BC-2");
+        request.setConnectionOperation(connection);
         return request;
     }
 
@@ -310,26 +306,5 @@ class UseCaseMappingServiceTest {
         summary.setAlias(alias);
         summary.setName(name);
         return summary;
-    }
-
-    private static MatchedArchOperation archOperation(int id, int interfaceId) {
-        MatchedArchOperation operation = new MatchedArchOperation();
-        operation.setId(id);
-        operation.setName("/api/v1/refund");
-        operation.setType("POST");
-        operation.setProductCode("BC-2");
-        MatchedArchOperation.Ref iface = new MatchedArchOperation.Ref();
-        iface.setId(interfaceId);
-        iface.setCode("payments-api");
-        iface.setName("Payments API");
-        operation.setInterfaceObj(iface);
-        MatchedArchOperation.Ref container = new MatchedArchOperation.Ref();
-        container.setCode("payments");
-        operation.setContainer(container);
-        MatchedArchOperation.ProductRef product = new MatchedArchOperation.ProductRef();
-        product.setAlias("BC-2");
-        product.setName("Payments");
-        operation.setProduct(product);
-        return operation;
     }
 }

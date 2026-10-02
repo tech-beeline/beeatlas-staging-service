@@ -137,20 +137,33 @@ class PipelineHitlServiceTest {
     }
 
     @Test
-    @DisplayName("usecase-mappings: map_existing без продукта, типа или path операции — 400")
-    void rejectsMapExistingWithoutTheOperation() {
+    @DisplayName("usecase-mappings: map_existing без id выбранной операции — 400")
+    void rejectsMapExistingWithoutTheChosenOperationId() {
         givenRun("awaiting_review");
         UseCaseMappingRequest request = new UseCaseMappingRequest();
         request.setType("map_existing");
         request.setOperationId("O-02");
-        UseCaseMappingRequest.Operation operation = new UseCaseMappingRequest.Operation();
-        operation.setProductAlias("BC-2");
-        operation.setType("POST");
-        request.setOperation(operation);
+        UseCaseMappingRequest.ConnectionOperation connection = new UseCaseMappingRequest.ConnectionOperation();
+        connection.setOperationName("/api/v1/refund");
+        request.setConnectionOperation(connection);
 
         assertThatThrownBy(() -> service.mapUseCase(RUN_ID, request))
                 .isInstanceOf(PipelineRunBadRequestException.class)
-                .hasMessage("Для map_existing требуются operation.productAlias, operation.type и operation.path");
+                .hasMessage("Для map_existing требуется connectionOperation.id — id выбранной операции fdm-products");
+        verifyNoInteractions(mappingService);
+    }
+
+    @Test
+    @DisplayName("usecase-mappings: map_existing без connectionOperation — 400")
+    void rejectsMapExistingWithoutTheConnectionOperation() {
+        givenRun("awaiting_review");
+        UseCaseMappingRequest request = new UseCaseMappingRequest();
+        request.setType("map_existing");
+        request.setOperationId("O-02");
+
+        assertThatThrownBy(() -> service.mapUseCase(RUN_ID, request))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessage("Для map_existing требуется connectionOperation.id — id выбранной операции fdm-products");
     }
 
     @Test

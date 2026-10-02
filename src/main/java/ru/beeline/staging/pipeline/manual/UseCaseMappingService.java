@@ -30,8 +30,6 @@ import ru.beeline.staging.pipeline.saver.OperationMatchService;
 import ru.beeline.staging.pipeline.saver.ProductMatchService;
 import ru.beeline.staging.pipeline.transformer.PlantUmlE2eDecomposer;
 import ru.beeline.staging.product.dto.ProductAliasSummary;
-import ru.beeline.staging.product.dto.search.MatchedArchOperation;
-import ru.beeline.staging.product.dto.search.OperationMatchCandidate;
 import ru.beeline.staging.repository.ArtifactBatchRepository;
 import ru.beeline.staging.repository.ImportDecisionRepository;
 import ru.beeline.staging.repository.UseCaseCanonicalRepository;
@@ -82,7 +80,8 @@ public class UseCaseMappingService {
 
         switch (request.getType()) {
             case UseCaseMappingRequest.MAP_EXISTING ->
-                    mapExisting(run, operationOf(run, draft, request.getOperationId()), steps, request.getOperation());
+                    mapExisting(run, operationOf(run, draft, request.getOperationId()), steps,
+                            request.getConnectionOperation());
             case UseCaseMappingRequest.PLANNED -> planned(run, operationOf(run, draft, request.getOperationId()), steps);
             case UseCaseMappingRequest.PRODUCT ->
                     product(run, version, draft, steps, request.getParticipant(), request.getProductAlias());
@@ -92,7 +91,7 @@ public class UseCaseMappingService {
     }
 
     private void mapExisting(PipelineRun run, UseCaseDraft.Operation operation, List<StepRow> steps,
-                             UseCaseMappingRequest.Operation target) {
+                             UseCaseMappingRequest.ConnectionOperation chosen) {
         List<StepRow> rows = stepsOf(operation, steps);
         Long operationVersionId = operationVersionIdOf(rows);
         if (operationVersionId == null) {
@@ -100,29 +99,27 @@ public class UseCaseMappingService {
                     + " не определён продукт — сначала выберите продукт (type=product) или отметьте операцию "
                     + operation.operationId() + " как planned");
         }
-        MatchedArchOperation match = findArchOperation(target);
         OperationVersion version = operationVersionRepository.findById(operationVersionId)
                 .orElseThrow(() -> new PipelineRunNotFoundException(
                         "Версия операции не найдена: id=" + operationVersionId));
 
-        version.setConnectionOperationId(match.getId());
-        version.setConnectionInterfaceId(match.getInterfaceObj() != null ? match.getInterfaceObj().getId() : null);
-        version.setJsonData(withMatchedOperation(version.getJsonData(), match));
+        version.setConnectionOperationId(chosen.getId());
+        version.setConnectionInterfaceId(chosen.getInterfaceId());
+        version.setJsonData(withMatchedOperation(version.getJsonData(), chosen));
         operationVersionRepository.save(version);
 
-        String stepPatch = json(Map.of("connection_operation_id", match.getId()));
+        String stepPatch = json(Map.of("connection_operation_id", chosen.getId()));
         rows.forEach(row -> canonicalRepository.updateStepDecision(row.id(),
                 UseCaseManualOperations.CALL_STATUS_ARCHITECT_SPECIFIED, stepPatch));
 
-        Map<String, Object> connection = connectionOf(match);
         importDecisionRepository.upsert(run.getId(), operation.operationId(), UseCaseMappingRequest.MAP_EXISTING,
-                json(targetOf(target)), json(connection));
+                null, json(connectionOf(chosen)));
         saveNotice(run, NOTICE_MAP_EXISTING, "usecase_operation", operation.operationId(),
                 "Операция сопоставлена архитектором с операцией fdm-products",
                 Map.of("operation_id", operation.operationId(), "part_ids", operation.partIds(),
-                        "operation_version_id", operationVersionId, "connection_operation_id", match.getId()));
+                        "operation_version_id", operationVersionId, "connection_operation_id", chosen.getId()));
         log.info("usecase-mappings map_existing: runId={} operationId={} operationVersionId={} connectionOperationId={}",
-                run.getId(), operation.operationId(), operationVersionId, match.getId());
+                run.getId(), operation.operationId(), operationVersionId, chosen.getId());
     }
 
     private void planned(PipelineRun run, UseCaseDraft.Operation operation, List<StepRow> steps) {
@@ -209,16 +206,6 @@ public class UseCaseMappingService {
         }
     }
 
-    private MatchedArchOperation findArchOperation(UseCaseMappingRequest.Operation target) {
-        List<MatchedArchOperation> found = productServiceClient.searchMatchedOperations(List.of(
-                new OperationMatchCandidate(target.getPath(), target.getType(), null, target.getProductAlias())));
-        return found.stream()
-                .filter(match -> !Boolean.TRUE.equals(match.getNotFound()) && match.getId() != null)
-                .findFirst()
-                .orElseThrow(() -> new PipelineRunBadRequestException("Операция " + target.getType() + " "
-                        + target.getPath() + " не найдена в архитектуре продукта " + target.getProductAlias()));
-    }
-
     private void clearLink(OperationVersion version) {
         ObjectNode attributes = readObject(version.getJsonData());
         boolean linked = version.getConnectionOperationId() != null || version.getConnectionInterfaceId() != null
@@ -233,46 +220,31 @@ public class UseCaseMappingService {
         operationVersionRepository.save(version);
     }
 
-    private String withMatchedOperation(String jsonData, MatchedArchOperation match) {
+    private String withMatchedOperation(String jsonData, UseCaseMappingRequest.ConnectionOperation chosen) {
         ObjectNode attributes = readObject(jsonData);
         Map<String, Object> matched = new LinkedHashMap<>();
-        matched.put("operationId", match.getId());
-        matched.put("name", match.getName());
-        matched.put("type", match.getType());
-        if (match.getInterfaceObj() != null) {
-            matched.put("interfaceCode", match.getInterfaceObj().getCode());
-            matched.put("interfaceName", match.getInterfaceObj().getName());
-        }
-        if (match.getContainer() != null) {
-            matched.put("containerCode", match.getContainer().getCode());
-            matched.put("containerName", match.getContainer().getName());
-        }
-        if (match.getProduct() != null) {
-            matched.put("productAlias", match.getProduct().getAlias());
-            matched.put("productName", match.getProduct().getName());
-        }
+        matched.put("operationId", chosen.getId());
+        matched.put("name", chosen.getOperationName());
+        matched.put("type", chosen.getOperationType());
+        matched.put("interfaceId", chosen.getInterfaceId());
+        matched.put("interfaceCode", chosen.getInterfaceCode());
+        matched.put("containerCode", chosen.getContainerCode());
+        matched.put("productAlias", chosen.getProductAlias());
         matched.put("source", SOURCE_ARCHITECT);
         attributes.set(MATCHED_OPERATION, objectMapper.valueToTree(withoutNulls(matched)));
         return write(attributes);
     }
 
-    private static Map<String, Object> connectionOf(MatchedArchOperation match) {
+    private static Map<String, Object> connectionOf(UseCaseMappingRequest.ConnectionOperation chosen) {
         Map<String, Object> connection = new LinkedHashMap<>();
-        connection.put("id", match.getId());
-        connection.put("operationType", match.getType());
-        connection.put("operationName", match.getName());
-        connection.put("interfaceCode", match.getInterfaceObj() != null ? match.getInterfaceObj().getCode() : null);
-        connection.put("containerCode", match.getContainer() != null ? match.getContainer().getCode() : null);
-        connection.put("productAlias", match.getProduct() != null ? match.getProduct().getAlias() : null);
+        connection.put("id", chosen.getId());
+        connection.put("interfaceId", chosen.getInterfaceId());
+        connection.put("operationType", chosen.getOperationType());
+        connection.put("operationName", chosen.getOperationName());
+        connection.put("interfaceCode", chosen.getInterfaceCode());
+        connection.put("containerCode", chosen.getContainerCode());
+        connection.put("productAlias", chosen.getProductAlias());
         return connection;
-    }
-
-    private static Map<String, Object> targetOf(UseCaseMappingRequest.Operation target) {
-        Map<String, Object> values = new LinkedHashMap<>();
-        values.put("productAlias", target.getProductAlias());
-        values.put("type", target.getType());
-        values.put("path", target.getPath());
-        return values;
     }
 
     private UseCaseDraft draftOf(PipelineRun run) {

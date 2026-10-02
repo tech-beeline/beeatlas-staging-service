@@ -15,14 +15,18 @@ public class UseCaseMappingRequest {
 
     private String type;
     private String operationId;
-    private Operation operation;
+    private ConnectionOperation connectionOperation;
     private String participant;
     private String productAlias;
 
     @Data
-    public static class Operation {
+    public static class ConnectionOperation {
+        private Integer id;
+        private Integer interfaceId;
+        private String operationType;
+        private String operationName;
+        private String interfaceCode;
+        private String containerCode;
         private String productAlias;
-        private String type;
-        private String path;
     }
 }
