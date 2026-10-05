@@ -8,7 +8,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
-import ru.beeline.staging.dto.rundetails.AggregatedStageDurations;
 import ru.beeline.staging.dto.scan.ChildStat;
 import ru.beeline.staging.dto.scan.ScanRun;
 import ru.beeline.staging.dto.scan.ScanRunDetails;
@@ -17,6 +16,7 @@ import ru.beeline.staging.dto.scan.ScanRunPage;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -52,24 +52,16 @@ public class ScanRunRepository {
             ), cte_durations AS (
                 SELECT
                     sr.scan_id,
-                    COALESCE(SUM(GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (l.completed_at - l.started_at)) * 1000)))
-                        FILTER (WHERE l.completed_at IS NOT NULL), 0)::bigint AS completed_ms,
-                    COUNT(*) FILTER (WHERE l.completed_at IS NULL AND pr.completed_at IS NULL) AS running_stages,
-                    COALESCE(SUM(FLOOR(EXTRACT(EPOCH FROM l.started_at) * 1000)::bigint)
-                        FILTER (WHERE l.completed_at IS NULL AND pr.completed_at IS NULL), 0)::bigint
-                        AS running_started_at_ms
+                    CASE WHEN bool_or(pr.completed_at IS NULL) THEN NULL ELSE max(pr.completed_at) END
+                        AS last_completed_at
                 FROM cte_scan_runs sr
                 JOIN staging.pipeline_runs pr ON pr.id = sr.run_id
-                JOIN staging.pipeline_stage_logs l ON l.run_id = pr.id
-                WHERE l.started_at IS NOT NULL
                 GROUP BY sr.scan_id
             )
             """;
 
     private static final String DURATION_COLUMNS = """
-                COALESCE(d.completed_ms, 0) AS completed_ms,
-                COALESCE(d.running_stages, 0) AS running_stages,
-                COALESCE(d.running_started_at_ms, 0) AS running_started_at_ms,
+                d.last_completed_at,
             """;
 
     private static final String SELECT_SCAN_RUNS = """
@@ -256,11 +248,10 @@ public class ScanRunRepository {
     }
 
     private long durationMs(ResultSet rs) throws SQLException {
-        return new AggregatedStageDurations(
-                rs.getLong("completed_ms"),
-                rs.getLong("running_stages"),
-                rs.getLong("running_started_at_ms")
-        ).totalMs(LocalDateTime.now());
+        LocalDateTime startedAt = rs.getTimestamp("started_at").toLocalDateTime();
+        Timestamp lastCompletedAt = rs.getTimestamp("last_completed_at");
+        LocalDateTime end = lastCompletedAt != null ? lastCompletedAt.toLocalDateTime() : LocalDateTime.now();
+        return Math.max(0, Duration.between(startedAt, end).toMillis());
     }
 
     private String displayStatus(String status, List<ChildStat> childStats) {

@@ -24,41 +24,32 @@ import static org.mockito.Mockito.when;
 class ScanRunRepositoryDurationTest {
 
     private static final long SCAN_ID = 2106757L;
+    private static final LocalDateTime STARTED_AT = LocalDateTime.of(2026, 9, 10, 7, 58, 13);
+    private static final LocalDateTime COMPLETED_AT = LocalDateTime.of(2026, 9, 10, 7, 58, 14);
 
     private final RecordingJdbcTemplate jdbc = new RecordingJdbcTemplate();
     private final ScanRunRepository repository = new ScanRunRepository(jdbc, new ObjectMapper());
 
     @Test
-    @DisplayName("В длительность скана входят его собственные стейджи и стейджи выгрузок из списка скана")
-    void sumsTheScanItselfAndItsListedChildRuns() {
+    @DisplayName("Конец интервала берётся по самому скану и выгрузкам из его списка")
+    void takesTheScanItselfAndItsListedChildRuns() {
         repository.findScans(null, null, null, null, null, 10, 0);
 
         assertThat(sql()).contains("select s.id as scan_id, s.id as run_id from cte_scans s");
         assertThat(sql()).contains("join staging.source_artifacts sa on sa.last_seen_scan_run_id = s.id");
         assertThat(sql()).contains("sa.last_run_id is not null");
         assertThat(sql()).contains("join staging.pipeline_runs pr on pr.id = sr.run_id");
-        assertThat(sql()).contains("join staging.pipeline_stage_logs l on l.run_id = pr.id");
-        assertThat(sql()).doesNotContain("child_run_ids) as elem(child_id) join staging.pipeline_stage_logs");
+        assertThat(sql()).doesNotContain("pipeline_stage_logs");
     }
 
     @Test
-    @DisplayName("Стейдж без started_at не учитывается, незавершённый — только у незавершённого рана")
-    void appliesTheDetailsRuleToStages() {
+    @DisplayName("Пока скан или хоть одна выгрузка не завершены, конца интервала нет")
+    void leavesTheIntervalOpenWhileAnyRunIsUnfinished() {
         repository.findScans(null, null, null, null, null, 10, 0);
 
-        assertThat(sql()).contains("where l.started_at is not null");
-        assertThat(sql()).contains("filter (where l.completed_at is not null)");
-        assertThat(sql()).contains("filter (where l.completed_at is null and pr.completed_at is null)");
-        assertThat(sql()).contains("greatest(0,");
-    }
-
-    @Test
-    @DisplayName("Скан без стейджей и выгрузок не теряется и получает ноль")
-    void keepsScansWithoutStages() {
-        repository.findScans(null, null, null, null, null, 10, 0);
-
+        assertThat(sql()).contains(
+                "case when bool_or(pr.completed_at is null) then null else max(pr.completed_at) end as last_completed_at");
         assertThat(sql()).contains("left join cte_durations d on d.scan_id = s.id");
-        assertThat(sql()).contains("coalesce(d.completed_ms, 0) as completed_ms");
     }
 
     @Test
@@ -71,23 +62,41 @@ class ScanRunRepositoryDurationTest {
     }
 
     @Test
-    @DisplayName("/scans отдаёт durationMs из агрегата стейджей")
-    void mapsDurationIntoScans() throws SQLException {
-        jdbc.row = row(1_663L);
+    @DisplayName("/scans: длительность — от старта скана до завершения последней выгрузки, startedAt и completedAt как были")
+    void mapsTheIntervalUntilTheLastChildRunCompleted() throws SQLException {
+        jdbc.row = row(STARTED_AT, LocalDateTime.of(2026, 9, 10, 7, 59, 1, 213_000_000));
 
         List<ScanRun> results = repository.findScans(null, null, null, null, null, 10, 0).results();
 
         assertThat(results).singleElement().satisfies(scan -> {
-            assertThat(scan.durationMs()).isEqualTo(1_663L);
-            assertThat(scan.startedAt()).isEqualTo(LocalDateTime.of(2026, 9, 10, 7, 58, 13));
-            assertThat(scan.completedAt()).isEqualTo(LocalDateTime.of(2026, 9, 10, 7, 58, 14));
+            assertThat(scan.durationMs()).isEqualTo(48_213L);
+            assertThat(scan.startedAt()).isEqualTo(STARTED_AT);
+            assertThat(scan.completedAt()).isEqualTo(COMPLETED_AT);
         });
     }
 
     @Test
-    @DisplayName("/scan-details считает длительность тем же агрегатом для одного скана")
-    void sumsDurationForScanDetails() throws SQLException {
-        jdbc.row = row(48_213L);
+    @DisplayName("/scans: незавершённый процесс считается до текущего момента")
+    void countsAnUnfinishedProcessUntilNow() throws SQLException {
+        jdbc.row = row(LocalDateTime.now().minusMinutes(1), null);
+
+        ScanRun scan = repository.findScans(null, null, null, null, null, 10, 0).results().get(0);
+
+        assertThat(scan.durationMs()).isBetween(60_000L, 70_000L);
+    }
+
+    @Test
+    @DisplayName("Конец раньше начала (часы разошлись) даёт ноль, а не отрицательную длительность")
+    void neverReturnsANegativeDuration() throws SQLException {
+        jdbc.row = row(STARTED_AT, STARTED_AT.minusSeconds(5));
+
+        assertThat(repository.findScans(null, null, null, null, null, 10, 0).results().get(0).durationMs()).isZero();
+    }
+
+    @Test
+    @DisplayName("/scan-details считает длительность тем же интервалом для одного скана")
+    void mapsTheIntervalIntoScanDetails() throws SQLException {
+        jdbc.row = row(STARTED_AT, LocalDateTime.of(2026, 9, 10, 7, 59, 1, 213_000_000));
 
         ScanRunDetails details = repository.findScanDetails(SCAN_ID).orElseThrow();
 
@@ -102,18 +111,17 @@ class ScanRunRepositoryDurationTest {
         return jdbc.sql.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
     }
 
-    private static ResultSet row(long completedMs) throws SQLException {
+    private static ResultSet row(LocalDateTime startedAt, LocalDateTime lastCompletedAt) throws SQLException {
         ResultSet rs = mock(ResultSet.class);
         when(rs.getLong("id")).thenReturn(SCAN_ID);
         when(rs.getString("code")).thenReturn("sparx");
         when(rs.getString("artifact_type")).thenReturn("e2e-sequence");
         when(rs.getString("status")).thenReturn("completed");
         when(rs.getString("source_name")).thenReturn("Sparx EA");
-        when(rs.getTimestamp("started_at")).thenReturn(Timestamp.valueOf(LocalDateTime.of(2026, 9, 10, 7, 58, 13)));
-        when(rs.getTimestamp("completed_at")).thenReturn(Timestamp.valueOf(LocalDateTime.of(2026, 9, 10, 7, 58, 14)));
-        when(rs.getLong("completed_ms")).thenReturn(completedMs);
-        when(rs.getLong("running_stages")).thenReturn(0L);
-        when(rs.getLong("running_started_at_ms")).thenReturn(0L);
+        when(rs.getTimestamp("started_at")).thenReturn(Timestamp.valueOf(startedAt));
+        when(rs.getTimestamp("completed_at")).thenReturn(Timestamp.valueOf(COMPLETED_AT));
+        when(rs.getTimestamp("last_completed_at"))
+                .thenReturn(lastCompletedAt != null ? Timestamp.valueOf(lastCompletedAt) : null);
         return rs;
     }
 
