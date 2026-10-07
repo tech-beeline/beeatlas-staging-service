@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import ru.beeline.staging.dto.project.ProjectUseCaseUpsertRequest;
+import ru.beeline.staging.dto.usecase.UseCaseDraft;
 import ru.beeline.staging.pipeline.manual.UseCaseReviewFixture;
 import ru.beeline.staging.repository.UseCaseCanonicalRepository.StepRow;
 
@@ -188,6 +189,41 @@ class UseCasePublishRequestMapperTest {
     @DisplayName("Плановая операция без требований — descriptionOperation пустой")
     void leavesTheDescriptionEmptyWithoutRequirements() {
         assertThat(operation("O-04").descriptionOperation()).isNull();
+    }
+
+    @Test
+    @DisplayName("Операция без path — name целиком из описания шага, тип без глагола — UNKNOWN")
+    void takesTheNameFromTheStepDescriptionWhenThePathIsBlank() {
+        ProjectUseCaseUpsertRequest request = mapper.map(draftWithBlankRefunds(null),
+                UseCaseReviewFixture.version(), withStep(new StepRow(891L, "P-02",
+                        "Пользователь закрывает форму возврата", 2, "main", "not_a_call", "action", "{}", null,
+                        null, null, null, null, null, null, null, null, null), 1));
+        ProjectUseCaseUpsertRequest.ReqOperation refunds = operation(request, "O-02");
+
+        assertThat(refunds.name()).isEqualTo("Пользователь закрывает форму возврата");
+        assertThat(refunds.type()).isEqualTo("UNKNOWN");
+    }
+
+    @Test
+    @DisplayName("Нет ни path, ни описания шага — name = guid операции")
+    void takesTheGuidAsTheNameWithoutPathAndDescription() {
+        ProjectUseCaseUpsertRequest request = mapper.map(draftWithBlankRefunds(" "),
+                UseCaseReviewFixture.version(), withStep(new StepRow(891L, "P-02", " ", 2, "main",
+                        "not_a_call", "action", "{}", null, null, null, null, null, null, null, null, null, null),
+                        1));
+
+        assertThat(operation(request, "O-02").name()).isEqualTo("O-02");
+    }
+
+    private static UseCaseDraft draftWithBlankRefunds(String type) {
+        UseCaseDraft draft = UseCaseReviewFixture.draft();
+        List<UseCaseDraft.Operation> operations = draft.operations().stream()
+                .map(operation -> "O-02".equals(operation.operationId())
+                        ? new UseCaseDraft.Operation("O-02", "pay", type, "", true, null, null, null,
+                        operation.match(), operation.reason(), operation.partIds(), null)
+                        : operation)
+                .toList();
+        return new UseCaseDraft(draft.usecase(), draft.participants(), operations, draft.steps());
     }
 
     private static List<StepRow> withCrmStep(String callStatus, String jsonData) {

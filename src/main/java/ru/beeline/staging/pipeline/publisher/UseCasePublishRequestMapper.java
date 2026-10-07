@@ -10,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import ru.beeline.staging.dto.project.ProjectUseCaseUpsertRequest;
 import ru.beeline.staging.dto.usecase.UseCaseDraft;
+import ru.beeline.staging.e2e.OperationCall;
 import ru.beeline.staging.repository.UseCaseCanonicalRepository.StepRow;
 import ru.beeline.staging.repository.UseCaseCanonicalRepository.UseCaseVersionRow;
 
@@ -28,6 +29,7 @@ public class UseCasePublishRequestMapper {
     private static final String CALL_STATUS_EXISTS_UNSPECIFIED = "exists_unspecified";
     private static final String CALL_STATUS_NOT_A_CALL = "not_a_call";
     private static final String STEP_REQUIREMENTS = "requirements";
+    private static final String UNKNOWN_TYPE = OperationCall.UNKNOWN_TYPE;
 
     private final ObjectMapper objectMapper;
 
@@ -82,11 +84,20 @@ public class UseCasePublishRequestMapper {
                 product,
                 product == null ? plannedProductOf(operation.toAlias(), participants) : null,
                 product == null ? null : step.interfaceCode(),
-                operation.path(),
-                operation.type(),
+                nameOf(operation, step),
+                Objects.requireNonNullElse(blankToNull(operation.type()), UNKNOWN_TYPE),
                 null, null, requirements,
                 planned,
                 linked ? step.connectionOperationId() : null);
+    }
+
+    private static String nameOf(UseCaseDraft.Operation operation, StepRow step) {
+        String path = blankToNull(operation.path());
+        if (path != null) {
+            return path;
+        }
+        String description = step == null ? null : blankToNull(step.name());
+        return description != null ? description.trim() : operation.operationId();
     }
 
     private static String plannedProductOf(String alias, Map<String, UseCaseDraft.Participant> participants) {
