@@ -127,7 +127,7 @@ public class UseCaseMappingService {
         ProductAliasSummary product = productOf(request.getProductAlias());
         String protocol = request.getProtocol() == null || request.getProtocol().isBlank()
                 ? DEFAULT_PROTOCOL : request.getProtocol().trim();
-        String interfaceCode = request.getInterfaceCode().trim();
+        String interfaceCode = interfaceCodeOf(request, operation);
         String interfaceName = request.getInterfaceName() == null || request.getInterfaceName().isBlank()
                 ? interfaceCode : request.getInterfaceName().trim();
 
@@ -158,6 +158,16 @@ public class UseCaseMappingService {
                         "product_alias", product.getAlias(), "interface_code", interfaceCode));
         log.info("usecase-mappings develop: runId={} operationId={} productAlias={} interfaceCode={}",
                 run.getId(), operation.operationId(), product.getAlias(), interfaceCode);
+    }
+
+    private static String interfaceCodeOf(UseCaseMappingRequest request, UseCaseDraft.Operation operation) {
+        if (request.getInterfaceCode() != null && !request.getInterfaceCode().isBlank()) {
+            return request.getInterfaceCode().trim();
+        }
+        if (operation.interfaceCode() != null && !operation.interfaceCode().isBlank()) {
+            return operation.interfaceCode();
+        }
+        return PlantUmlE2eDecomposer.interfaceCode(operation.type(), operation.path());
     }
 
     private OperationVersion operationVersionOf(PipelineRun run, String branch, ProductAliasSummary product,

@@ -216,8 +216,8 @@ public class PipelineHitlService {
                     "Поле operationId обязательно для map_existing, planned, exists_unspecified, develop и not_a_call");
         }
         if (UseCaseMappingRequest.DEVELOP.equals(type) && (isBlank(request.getProductAlias())
-                || isBlank(request.getInterfaceCode()) || isBlank(request.getRequirements()))) {
-            throw new PipelineRunBadRequestException("Для develop требуются productAlias, interfaceCode и requirements");
+                || isBlank(request.getRequirements()))) {
+            throw new PipelineRunBadRequestException("Для develop требуются productAlias и requirements");
         }
         UseCaseMappingRequest.ConnectionOperation connection = request.getConnectionOperation();
         if (UseCaseMappingRequest.MAP_EXISTING.equals(type) && (connection == null || connection.getId() == null)) {

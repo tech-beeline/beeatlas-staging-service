@@ -223,7 +223,7 @@ class PipelineHitlServiceTest {
     }
 
     @Test
-    @DisplayName("usecase-mappings: develop с продуктом, кодом интерфейса и требованиями принимается")
+    @DisplayName("usecase-mappings: develop с продуктом и требованиями принимается")
     void acceptsADevelopDecision() {
         givenRun("awaiting_review");
         when(pipelineRunRepository.markReviewing(RUN_ID)).thenReturn(1);
@@ -235,21 +235,34 @@ class PipelineHitlServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"productAlias", "interfaceCode", "requirements"})
-    @DisplayName("usecase-mappings: develop без продукта, кода интерфейса или требований — 400")
+    @ValueSource(strings = {"productAlias", "requirements"})
+    @DisplayName("usecase-mappings: develop без продукта или требований — 400")
     void rejectsADevelopDecisionWithoutARequiredField(String field) {
         givenRun("awaiting_review");
         UseCaseMappingRequest request = mappingDevelop("O-02");
-        switch (field) {
-            case "productAlias" -> request.setProductAlias(" ");
-            case "interfaceCode" -> request.setInterfaceCode(null);
-            default -> request.setRequirements("");
+        if ("productAlias".equals(field)) {
+            request.setProductAlias(" ");
+        } else {
+            request.setRequirements("");
         }
 
         assertThatThrownBy(() -> service.mapUseCase(RUN_ID, request))
                 .isInstanceOf(PipelineRunBadRequestException.class)
-                .hasMessage("Для develop требуются productAlias, interfaceCode и requirements");
+                .hasMessage("Для develop требуются productAlias и requirements");
         verifyNoInteractions(mappingService);
+    }
+
+    @Test
+    @DisplayName("usecase-mappings: develop без кода интерфейса принимается — интерфейс берётся из операции")
+    void acceptsADevelopDecisionWithoutAnInterfaceCode() {
+        givenRun("awaiting_review");
+        when(pipelineRunRepository.markReviewing(RUN_ID)).thenReturn(1);
+        UseCaseMappingRequest request = mappingDevelop("O-02");
+        request.setInterfaceCode(null);
+
+        service.mapUseCase(RUN_ID, request);
+
+        verify(mappingService).apply(any(PipelineRun.class), eq(request));
     }
 
     private UseCaseMappingRequest mappingDevelop(String operationId) {

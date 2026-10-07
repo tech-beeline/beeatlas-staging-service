@@ -21,6 +21,7 @@ import ru.beeline.staging.pipeline.saver.ContainerMatchService;
 import ru.beeline.staging.pipeline.saver.InterfaceMatchService;
 import ru.beeline.staging.pipeline.saver.OperationMatchService;
 import ru.beeline.staging.pipeline.saver.ProductMatchService;
+import ru.beeline.staging.pipeline.transformer.PlantUmlE2eDecomposer;
 import ru.beeline.staging.product.dto.ProductAliasSummary;
 import ru.beeline.staging.repository.ArtifactBatchRepository;
 import ru.beeline.staging.repository.ImportDecisionRepository;
@@ -324,6 +325,37 @@ class UseCaseMappingServiceTest {
     }
 
     @Test
+    @DisplayName("develop без кода интерфейса у операции без интерфейса — код по типу и пути, как в разборе диаграммы")
+    void developDerivesTheInterfaceCodeFromTheCall() {
+        String interfaceCode = PlantUmlE2eDecomposer.interfaceCode("POST", "/api/v1/clients/notify");
+        givenDevelopChain("UNKNOWN", interfaceCode);
+        UseCaseMappingRequest request = develop("O-03", null);
+        request.setInterfaceCode(null);
+        request.setInterfaceName(null);
+
+        service.apply(run, request);
+
+        verify(interfaceMatchService).matchOrCreate(eq(interfaceCode), eq(interfaceCode), eq("UNKNOWN"),
+                eq(interfaceCode), any(), any(), any(), any(), eq(71L), any(), eq(RAW_DATA_REF_ID), eq(15L),
+                eq("main"));
+        verify(importDecisionRepository).upsert(eq(RUN_ID), eq("O-03"), eq("develop"), contains(interfaceCode),
+                isNull());
+    }
+
+    @Test
+    @DisplayName("develop без кода интерфейса у операции с интерфейсом — интерфейс операции")
+    void developTakesTheInterfaceOfTheOperation() {
+        givenDevelopChain("UNKNOWN", "8d0e77b1");
+        UseCaseMappingRequest request = develop("O-02", null);
+        request.setInterfaceCode(" ");
+
+        service.apply(run, request);
+
+        verify(interfaceMatchService).matchOrCreate(eq("8d0e77b1"), eq("8d0e77b1"), eq("UNKNOWN"), any(), any(),
+                any(), any(), any(), eq(71L), any(), eq(RAW_DATA_REF_ID), eq(15L), eq("main"));
+    }
+
+    @Test
     @DisplayName("develop по операции участника с продуктом не трогает другие его операции")
     void developTouchesOnlyItsOperation() {
         givenDevelopChain("REST");
@@ -350,6 +382,10 @@ class UseCaseMappingServiceTest {
     }
 
     private void givenDevelopChain(String protocol) {
+        givenDevelopChain(protocol, "loyalty_api.loyalty.loy");
+    }
+
+    private void givenDevelopChain(String protocol, String interfaceCode) {
         when(productServiceClient.getByAliases(List.of("beeatlas")))
                 .thenReturn(List.of(productSummary("beeatlas", "BeeAtlas")));
         ArtifactBatch batch = new ArtifactBatch();
@@ -366,7 +402,7 @@ class UseCaseMappingServiceTest {
                 any(), eq(RAW_DATA_REF_ID), eq(15L), eq("main"))).thenReturn(containerVersion);
         InterfaceVersion interfaceVersion = new InterfaceVersion();
         interfaceVersion.setId(72L);
-        when(interfaceMatchService.matchOrCreate(eq("loyalty_api.loyalty.loy"), eq("loyalty_api.loyalty.loy"),
+        when(interfaceMatchService.matchOrCreate(eq(interfaceCode), eq(interfaceCode),
                 eq(protocol), any(), any(), any(), any(), any(), eq(71L), any(), eq(RAW_DATA_REF_ID), eq(15L),
                 eq("main"))).thenReturn(interfaceVersion);
         when(operationMatchService.matchOrCreate(anyString(), anyString(), anyString(), anyString(), any(), any(),
