@@ -6,6 +6,8 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import ru.beeline.staging.domain.PipelineRun;
 import ru.beeline.staging.dto.pipelinerun.ApplyPipelineRunResponse;
@@ -112,7 +114,7 @@ class PipelineHitlServiceTest {
 
         assertThatThrownBy(() -> service.mapUseCase(RUN_ID, request))
                 .isInstanceOf(PipelineRunBadRequestException.class)
-                .hasMessage("Недопустимый тип решения create_new: допустимы map_existing, planned, product");
+                .hasMessage("Недопустимый тип решения create_new: допустимы map_existing, planned, product, exists_unspecified, develop, not_a_call");
         verifyNoInteractions(mappingService);
     }
 
@@ -123,17 +125,17 @@ class PipelineHitlServiceTest {
 
         assertThatThrownBy(() -> service.mapUseCase(RUN_ID, null))
                 .isInstanceOf(PipelineRunBadRequestException.class)
-                .hasMessage("Недопустимый тип решения null: допустимы map_existing, planned, product");
+                .hasMessage("Недопустимый тип решения null: допустимы map_existing, planned, product, exists_unspecified, develop, not_a_call");
     }
 
     @Test
-    @DisplayName("usecase-mappings: map_existing и planned без operationId — 400")
+    @DisplayName("usecase-mappings: решение по операции без operationId — 400")
     void rejectsAMappingWithoutAnOperationId() {
         givenRun("awaiting_review");
 
         assertThatThrownBy(() -> service.mapUseCase(RUN_ID, mappingPlanned(" ")))
                 .isInstanceOf(PipelineRunBadRequestException.class)
-                .hasMessage("Поле operationId обязательно для map_existing и planned");
+                .hasMessage("Поле operationId обязательно для map_existing, planned, exists_unspecified, develop и not_a_call");
     }
 
     @Test
@@ -190,6 +192,76 @@ class PipelineHitlServiceTest {
 
         assertThat(response.status()).isEqualTo("applying");
         verify(pipelineExecutionService).submitArtifactChain(RUN_ID, "usecase", "usecase");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"exists_unspecified", "not_a_call"})
+    @DisplayName("usecase-mappings: решения без полей принимаются по одному operationId")
+    void acceptsDecisionsWithoutFields(String type) {
+        givenRun("awaiting_review");
+        when(pipelineRunRepository.markReviewing(RUN_ID)).thenReturn(1);
+        UseCaseMappingRequest request = mappingPlanned("O-02");
+        request.setType(type);
+
+        service.mapUseCase(RUN_ID, request);
+
+        verify(mappingService).apply(any(PipelineRun.class), eq(request));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"exists_unspecified", "develop", "not_a_call"})
+    @DisplayName("usecase-mappings: новые решения без operationId — 400")
+    void rejectsNewDecisionsWithoutAnOperationId(String type) {
+        givenRun("awaiting_review");
+        UseCaseMappingRequest request = mappingDevelop(" ");
+        request.setType(type);
+
+        assertThatThrownBy(() -> service.mapUseCase(RUN_ID, request))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessage("Поле operationId обязательно для map_existing, planned, exists_unspecified, develop и not_a_call");
+        verifyNoInteractions(mappingService);
+    }
+
+    @Test
+    @DisplayName("usecase-mappings: develop с продуктом, кодом интерфейса и требованиями принимается")
+    void acceptsADevelopDecision() {
+        givenRun("awaiting_review");
+        when(pipelineRunRepository.markReviewing(RUN_ID)).thenReturn(1);
+        UseCaseMappingRequest request = mappingDevelop("O-02");
+
+        service.mapUseCase(RUN_ID, request);
+
+        verify(mappingService).apply(any(PipelineRun.class), eq(request));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"productAlias", "interfaceCode", "requirements"})
+    @DisplayName("usecase-mappings: develop без продукта, кода интерфейса или требований — 400")
+    void rejectsADevelopDecisionWithoutARequiredField(String field) {
+        givenRun("awaiting_review");
+        UseCaseMappingRequest request = mappingDevelop("O-02");
+        switch (field) {
+            case "productAlias" -> request.setProductAlias(" ");
+            case "interfaceCode" -> request.setInterfaceCode(null);
+            default -> request.setRequirements("");
+        }
+
+        assertThatThrownBy(() -> service.mapUseCase(RUN_ID, request))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessage("Для develop требуются productAlias, interfaceCode и requirements");
+        verifyNoInteractions(mappingService);
+    }
+
+    private UseCaseMappingRequest mappingDevelop(String operationId) {
+        UseCaseMappingRequest request = new UseCaseMappingRequest();
+        request.setType("develop");
+        request.setOperationId(operationId);
+        request.setProductAlias("beeatlas");
+        request.setInterfaceCode("loyalty_api.loyalty.loy");
+        request.setInterfaceName("Сервис бонусов");
+        request.setProtocol("REST");
+        request.setRequirements("Принимает id абонента и сумму, возвращает остаток бонусов");
+        return request;
     }
 
     private UseCaseMappingRequest mappingPlanned(String operationId) {

@@ -54,6 +54,14 @@ public class UseCaseMappingService {
     private static final String NOTICE_MAP_EXISTING = "usecase.saver.decision.map_existing";
     private static final String NOTICE_PLANNED = "usecase.saver.decision.planned";
     private static final String NOTICE_PRODUCT = "usecase.saver.decision.product";
+    private static final String NOTICE_EXISTS_UNSPECIFIED = "usecase.saver.decision.exists_unspecified";
+    private static final String NOTICE_DEVELOP = "usecase.saver.decision.develop";
+    private static final String NOTICE_NOT_A_CALL = "usecase.saver.decision.not_a_call";
+    private static final String CALL_STATUS_EXISTS_UNSPECIFIED = "exists_unspecified";
+    private static final String CALL_STATUS_NOT_A_CALL = "not_a_call";
+    private static final String STEP_REQUIREMENTS = "requirements";
+    private static final String STEP_INTERFACE_NAME = "interface_name";
+    private static final String STEP_PROTOCOL = "protocol";
     private static final String SOURCE_ARCHITECT = "architect_decision";
     private static final String MATCHED_OPERATION = "matched_operation";
     private static final String DEFAULT_PROTOCOL = "UNKNOWN";
@@ -85,9 +93,104 @@ public class UseCaseMappingService {
             case UseCaseMappingRequest.PLANNED -> planned(run, operationOf(run, draft, request.getOperationId()), steps);
             case UseCaseMappingRequest.PRODUCT ->
                     product(run, version, draft, steps, request.getParticipant(), request.getProductAlias());
+            case UseCaseMappingRequest.EXISTS_UNSPECIFIED -> unlinkedDecision(run,
+                    operationOf(run, draft, request.getOperationId()), steps, CALL_STATUS_EXISTS_UNSPECIFIED,
+                    UseCaseMappingRequest.EXISTS_UNSPECIFIED, NOTICE_EXISTS_UNSPECIFIED,
+                    "Операция существует, в спецификации архитектуры отсутствует");
+            case UseCaseMappingRequest.NOT_A_CALL -> unlinkedDecision(run,
+                    operationOf(run, draft, request.getOperationId()), steps, CALL_STATUS_NOT_A_CALL,
+                    UseCaseMappingRequest.NOT_A_CALL, NOTICE_NOT_A_CALL, "Шаг не является вызовом");
+            case UseCaseMappingRequest.DEVELOP ->
+                    develop(run, version, operationOf(run, draft, request.getOperationId()), steps, request);
             default -> throw new PipelineRunBadRequestException("Недопустимый тип решения " + request.getType()
-                    + ": допустимы map_existing, planned, product");
+                    + ": допустимы map_existing, planned, product, exists_unspecified, develop, not_a_call");
         }
+    }
+
+    private void unlinkedDecision(PipelineRun run, UseCaseDraft.Operation operation, List<StepRow> steps,
+                                  String callStatus, String decisionType, String noticeCode, String message) {
+        List<StepRow> rows = stepsOf(operation, steps);
+        Long operationVersionId = operationVersionIdOf(rows);
+        if (operationVersionId != null) {
+            operationVersionRepository.findById(operationVersionId).ifPresent(this::clearLink);
+        }
+        rows.forEach(row -> canonicalRepository.updateStepDecision(row.id(), callStatus, "{}"));
+
+        importDecisionRepository.upsert(run.getId(), operation.operationId(), decisionType, null, null);
+        saveNotice(run, noticeCode, "usecase_operation", operation.operationId(), message,
+                Map.of("operation_id", operation.operationId(), "part_ids", operation.partIds()));
+        log.info("usecase-mappings {}: runId={} operationId={}", decisionType, run.getId(), operation.operationId());
+    }
+
+    private void develop(PipelineRun run, UseCaseVersionRow usecaseVersion, UseCaseDraft.Operation operation,
+                         List<StepRow> steps, UseCaseMappingRequest request) {
+        ProductAliasSummary product = productOf(request.getProductAlias());
+        String protocol = request.getProtocol() == null || request.getProtocol().isBlank()
+                ? DEFAULT_PROTOCOL : request.getProtocol().trim();
+        String interfaceCode = request.getInterfaceCode().trim();
+        String interfaceName = request.getInterfaceName() == null || request.getInterfaceName().isBlank()
+                ? interfaceCode : request.getInterfaceName().trim();
+
+        OperationVersion operationVersion = operationVersionOf(run, usecaseVersion.branchName(), product,
+                interfaceCode, interfaceName, protocol, operation);
+        List<StepRow> rows = stepsOf(operation, steps);
+        rows.forEach(row -> canonicalRepository.updateStepOperation(row.id(), operationVersion.getId(), "{}"));
+
+        Map<String, Object> patch = new LinkedHashMap<>();
+        patch.put(STEP_REQUIREMENTS, request.getRequirements().trim());
+        patch.put(STEP_INTERFACE_NAME, interfaceName);
+        patch.put(STEP_PROTOCOL, protocol);
+        String stepPatch = json(patch);
+        rows.forEach(row -> canonicalRepository.updateStepDecision(row.id(),
+                UseCaseManualOperations.CALL_STATUS_PLANNED, stepPatch));
+
+        Map<String, Object> target = new LinkedHashMap<>();
+        target.put("productAlias", product.getAlias());
+        target.put("interfaceCode", interfaceCode);
+        target.put("interfaceName", interfaceName);
+        target.put("protocol", protocol);
+        target.put("requirements", request.getRequirements().trim());
+        importDecisionRepository.upsert(run.getId(), operation.operationId(), UseCaseMappingRequest.DEVELOP,
+                json(target), null);
+        saveNotice(run, NOTICE_DEVELOP, "usecase_operation", operation.operationId(),
+                "Операция будет разработана в результате проекта",
+                Map.of("operation_id", operation.operationId(), "part_ids", operation.partIds(),
+                        "product_alias", product.getAlias(), "interface_code", interfaceCode));
+        log.info("usecase-mappings develop: runId={} operationId={} productAlias={} interfaceCode={}",
+                run.getId(), operation.operationId(), product.getAlias(), interfaceCode);
+    }
+
+    private OperationVersion operationVersionOf(PipelineRun run, String branch, ProductAliasSummary product,
+                                                String interfaceCode, String interfaceName, String protocol,
+                                                UseCaseDraft.Operation operation) {
+        String alias = product.getAlias();
+        Long rawDataRefId = run.getRawDataRefId();
+        Long batchId = batchIdOf(run);
+
+        ProductVersion productVersion = productMatchService.matchOrCreate(alias, alias, product.getName(), null, null,
+                null, rawDataRefId, batchId, branch);
+        ContainerVersion containerVersion = containerMatchService.matchOrCreate(alias, alias, alias, null, null, null,
+                productVersion.getId(), null, rawDataRefId, batchId, branch);
+        InterfaceVersion interfaceVersion = interfaceMatchService.matchOrCreate(interfaceCode, interfaceCode,
+                protocol, interfaceName, null, null, null, null, containerVersion.getId(), null, rawDataRefId,
+                batchId, branch);
+        String extUid = PlantUmlE2eDecomposer.operationUid(alias, interfaceCode, operation.type(), operation.path());
+        return operationMatchService.matchOrCreate(extUid, extUid, operation.path(), operation.type(), null, null,
+                null, null, null, null, interfaceVersion, null, rawDataRefId, batchId, branch, null, null, null);
+    }
+
+    private ProductAliasSummary productOf(String productAlias) {
+        return productServiceClient.getByAliases(List.of(productAlias)).stream()
+                .filter(candidate -> productAlias.equalsIgnoreCase(candidate.getAlias()))
+                .findFirst()
+                .orElseThrow(() -> new PipelineRunBadRequestException(
+                        "Продукт " + productAlias + " не найден в fdm-products"));
+    }
+
+    private Long batchIdOf(PipelineRun run) {
+        return artifactBatchRepository.findTopByArtifactUidAndArtifactTypeAndRawDataRefIdOrderByCreatedAtDesc(
+                run.getArtifactUid(), run.getArtifactType(), run.getRawDataRefId()).map(ArtifactBatch::getId)
+                .orElse(null);
     }
 
     private void mapExisting(PipelineRun run, UseCaseDraft.Operation operation, List<StepRow> steps,
@@ -146,11 +249,7 @@ public class UseCaseMappingService {
                 .findFirst()
                 .orElseThrow(() -> new PipelineRunNotFoundException("Участник не найден в запуске: runId="
                         + run.getId() + " participant=" + participantAlias));
-        ProductAliasSummary product = productServiceClient.getByAliases(List.of(productAlias)).stream()
-                .filter(candidate -> productAlias.equalsIgnoreCase(candidate.getAlias()))
-                .findFirst()
-                .orElseThrow(() -> new PipelineRunBadRequestException(
-                        "Продукт " + productAlias + " не найден в fdm-products"));
+        ProductAliasSummary product = productOf(productAlias);
 
         List<UseCaseDraft.Operation> operations = draft.operations().stream()
                 .filter(operation -> participant.alias().equals(operation.toAlias()))
@@ -175,8 +274,7 @@ public class UseCaseMappingService {
                                          List<UseCaseDraft.Operation> operations, List<StepRow> steps) {
         String alias = product.getAlias();
         Long rawDataRefId = run.getRawDataRefId();
-        Long batchId = artifactBatchRepository.findTopByArtifactUidAndArtifactTypeAndRawDataRefIdOrderByCreatedAtDesc(
-                run.getArtifactUid(), run.getArtifactType(), rawDataRefId).map(ArtifactBatch::getId).orElse(null);
+        Long batchId = batchIdOf(run);
 
         ProductVersion productVersion = productMatchService.matchOrCreate(alias, alias, product.getName(), null, null,
                 null, rawDataRefId, batchId, branch);

@@ -25,6 +25,9 @@ public class UseCasePublishRequestMapper {
     private static final String CALL_STATUS_CONFIRMED = "confirmed";
     private static final String CALL_STATUS_ARCHITECT_SPECIFIED = "architect_specified";
     private static final String CALL_STATUS_PLANNED = "planned";
+    private static final String CALL_STATUS_EXISTS_UNSPECIFIED = "exists_unspecified";
+    private static final String CALL_STATUS_NOT_A_CALL = "not_a_call";
+    private static final String STEP_REQUIREMENTS = "requirements";
 
     private final ObjectMapper objectMapper;
 
@@ -59,14 +62,20 @@ public class UseCasePublishRequestMapper {
         return new ProjectUseCaseUpsertRequest(useCase, calls, operations);
     }
 
-    private static ProjectUseCaseUpsertRequest.ReqOperation reqOperation(UseCaseDraft.Operation operation,
-                                                                         Map<String, StepRow> stepsByPart,
-                                                                         Map<String, UseCaseDraft.Participant> participants) {
+    private ProjectUseCaseUpsertRequest.ReqOperation reqOperation(UseCaseDraft.Operation operation,
+                                                                  Map<String, StepRow> stepsByPart,
+                                                                  Map<String, UseCaseDraft.Participant> participants) {
         StepRow step = operation.partIds().stream().map(stepsByPart::get).filter(Objects::nonNull).findFirst()
                 .orElse(null);
         String callStatus = step == null ? null : step.callStatus();
-        String product = step == null || step.calleeOperationVersionId() == null ? null : blankToNull(step.productAlias());
+        boolean notACall = CALL_STATUS_NOT_A_CALL.equals(callStatus);
+        String product = notACall || step == null || step.calleeOperationVersionId() == null
+                ? null : blankToNull(step.productAlias());
         boolean linked = CALL_STATUS_CONFIRMED.equals(callStatus) || CALL_STATUS_ARCHITECT_SPECIFIED.equals(callStatus);
+        boolean planned = CALL_STATUS_PLANNED.equals(callStatus) || (product == null && !notACall
+                && !CALL_STATUS_EXISTS_UNSPECIFIED.equals(callStatus));
+        String requirements = CALL_STATUS_PLANNED.equals(callStatus)
+                ? text(readJson(step.jsonData()), STEP_REQUIREMENTS) : null;
 
         return new ProjectUseCaseUpsertRequest.ReqOperation(
                 operation.operationId(),
@@ -75,8 +84,8 @@ public class UseCasePublishRequestMapper {
                 product == null ? null : step.interfaceCode(),
                 operation.path(),
                 operation.type(),
-                null, null, null,
-                product == null || CALL_STATUS_PLANNED.equals(callStatus),
+                null, null, requirements,
+                planned,
                 linked ? step.connectionOperationId() : null);
     }
 

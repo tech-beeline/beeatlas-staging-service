@@ -256,6 +256,141 @@ class UseCaseMappingServiceTest {
                 .hasMessage("У запуска нет контекста сверки: runId=42 — перезапустите импорт");
     }
 
+    @Test
+    @DisplayName("exists_unspecified: шаги exists_unspecified, решение по операции, версия без привязки не трогается")
+    void marksAnOperationAsExistingButUnspecified() {
+        service.apply(run, decision("exists_unspecified", "O-02"));
+
+        verify(canonicalRepository).updateStepDecision(eq(891L), eq("exists_unspecified"), anyString());
+        verify(operationVersionRepository, never()).save(any());
+        verify(importDecisionRepository).upsert(eq(RUN_ID), eq("O-02"), eq("exists_unspecified"), isNull(), isNull());
+        assertThat(savedNotice().code()).isEqualTo("usecase.saver.decision.exists_unspecified");
+        verifyNoInteractions(productServiceClient);
+    }
+
+    @Test
+    @DisplayName("exists_unspecified по сопоставленной операции снимает привязку к fdm-products")
+    void existsUnspecifiedClearsAnExistingLink() {
+        service.apply(run, decision("exists_unspecified", "O-01"));
+
+        OperationVersion saved = savedOperationVersion();
+        assertThat(saved.getConnectionOperationId()).isNull();
+        assertThat(saved.getJsonData()).doesNotContain("matched_operation");
+        verify(canonicalRepository).updateStepDecision(eq(890L), eq("exists_unspecified"), anyString());
+        verify(canonicalRepository).updateStepDecision(eq(893L), eq("exists_unspecified"), anyString());
+    }
+
+    @Test
+    @DisplayName("not_a_call: шаги not_a_call и для участника без продукта, продукт не назначается")
+    void marksAStepAsNotACall() {
+        service.apply(run, decision("not_a_call", "O-03"));
+
+        verify(canonicalRepository).updateStepDecision(eq(892L), eq("not_a_call"), anyString());
+        verify(importDecisionRepository).upsert(eq(RUN_ID), eq("O-03"), eq("not_a_call"), isNull(), isNull());
+        verify(importDecisionRepository, never()).upsert(eq(RUN_ID), eq("participant:crm"), anyString(), any(), any());
+        assertThat(savedNotice().code()).isEqualTo("usecase.saver.decision.not_a_call");
+        verifyNoInteractions(operationVersionRepository, productServiceClient);
+    }
+
+    @Test
+    @DisplayName("develop: цепочка версий только для этой операции, шаги planned с требованиями, участник не меняется")
+    void plansADevelopmentForOneOperation() {
+        givenDevelopChain("REST");
+
+        service.apply(run, develop("O-03", "REST"));
+
+        verify(interfaceMatchService).matchOrCreate(eq("loyalty_api.loyalty.loy"), eq("loyalty_api.loyalty.loy"),
+                eq("REST"), eq("Сервис бонусов"), any(), any(), any(), any(), eq(71L), any(), eq(RAW_DATA_REF_ID),
+                eq(15L), eq("main"));
+        verify(canonicalRepository).updateStepOperation(eq(892L), eq(4600L), anyString());
+        ArgumentCaptor<String> patch = ArgumentCaptor.forClass(String.class);
+        verify(canonicalRepository).updateStepDecision(eq(892L), eq("planned"), patch.capture());
+        assertThat(patch.getValue()).contains("\"requirements\":\"Принимает id абонента и сумму\"")
+                .contains("\"interface_name\":\"Сервис бонусов\"").contains("\"protocol\":\"REST\"");
+        verify(importDecisionRepository).upsert(eq(RUN_ID), eq("O-03"), eq("develop"), contains("beeatlas"), isNull());
+        verify(importDecisionRepository, never()).upsert(eq(RUN_ID), eq("participant:crm"), anyString(), any(), any());
+        assertThat(savedNotice().code()).isEqualTo("usecase.saver.decision.develop");
+    }
+
+    @Test
+    @DisplayName("develop без протокола — интерфейс с протоколом UNKNOWN")
+    void developDefaultsTheProtocol() {
+        givenDevelopChain("UNKNOWN");
+
+        service.apply(run, develop("O-03", null));
+
+        verify(interfaceMatchService).matchOrCreate(anyString(), anyString(), eq("UNKNOWN"), any(), any(), any(),
+                any(), any(), anyLong(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("develop по операции участника с продуктом не трогает другие его операции")
+    void developTouchesOnlyItsOperation() {
+        givenDevelopChain("REST");
+
+        service.apply(run, develop("O-02", "REST"));
+
+        verify(canonicalRepository).updateStepOperation(eq(891L), eq(4600L), anyString());
+        verify(canonicalRepository, never()).updateStepOperation(eq(890L), anyLong(), anyString());
+        verify(canonicalRepository, never()).updateStepOperation(eq(893L), anyLong(), anyString());
+        verify(canonicalRepository, never()).updateStepOperation(eq(894L), anyLong(), anyString());
+    }
+
+    @Test
+    @DisplayName("develop: продукта нет в fdm-products — 400, канон не меняется")
+    void developRejectsAnUnknownProduct() {
+        when(productServiceClient.getByAliases(List.of("beeatlas"))).thenReturn(List.of());
+
+        assertThatThrownBy(() -> service.apply(run, develop("O-03", "REST")))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessage("Продукт beeatlas не найден в fdm-products");
+        verifyNoInteractions(productMatchService);
+        verify(canonicalRepository, never()).updateStepOperation(anyLong(), anyLong(), anyString());
+        verify(canonicalRepository, never()).updateStepDecision(anyLong(), anyString(), anyString());
+    }
+
+    private void givenDevelopChain(String protocol) {
+        when(productServiceClient.getByAliases(List.of("beeatlas")))
+                .thenReturn(List.of(productSummary("beeatlas", "BeeAtlas")));
+        ArtifactBatch batch = new ArtifactBatch();
+        batch.setId(15L);
+        when(artifactBatchRepository.findTopByArtifactUidAndArtifactTypeAndRawDataRefIdOrderByCreatedAtDesc(
+                "UC-PAY", "usecase", RAW_DATA_REF_ID)).thenReturn(Optional.of(batch));
+        ProductVersion productVersion = new ProductVersion();
+        productVersion.setId(70L);
+        when(productMatchService.matchOrCreate(eq("beeatlas"), eq("beeatlas"), eq("BeeAtlas"), any(), any(), any(),
+                eq(RAW_DATA_REF_ID), eq(15L), eq("main"))).thenReturn(productVersion);
+        ContainerVersion containerVersion = new ContainerVersion();
+        containerVersion.setId(71L);
+        when(containerMatchService.matchOrCreate(eq("beeatlas"), eq("beeatlas"), any(), any(), any(), any(), eq(70L),
+                any(), eq(RAW_DATA_REF_ID), eq(15L), eq("main"))).thenReturn(containerVersion);
+        InterfaceVersion interfaceVersion = new InterfaceVersion();
+        interfaceVersion.setId(72L);
+        when(interfaceMatchService.matchOrCreate(eq("loyalty_api.loyalty.loy"), eq("loyalty_api.loyalty.loy"),
+                eq(protocol), any(), any(), any(), any(), any(), eq(71L), any(), eq(RAW_DATA_REF_ID), eq(15L),
+                eq("main"))).thenReturn(interfaceVersion);
+        when(operationMatchService.matchOrCreate(anyString(), anyString(), anyString(), anyString(), any(), any(),
+                any(), any(), any(), any(), eq(interfaceVersion), any(), eq(RAW_DATA_REF_ID), eq(15L), eq("main"),
+                isNull(), isNull(), isNull())).thenReturn(operationVersion(4600L, null, "{\"type\":\"POST\"}"));
+    }
+
+    private static UseCaseMappingRequest decision(String type, String operationId) {
+        UseCaseMappingRequest request = new UseCaseMappingRequest();
+        request.setType(type);
+        request.setOperationId(operationId);
+        return request;
+    }
+
+    private static UseCaseMappingRequest develop(String operationId, String protocol) {
+        UseCaseMappingRequest request = decision("develop", operationId);
+        request.setProductAlias("beeatlas");
+        request.setInterfaceCode("loyalty_api.loyalty.loy");
+        request.setInterfaceName("Сервис бонусов");
+        request.setProtocol(protocol);
+        request.setRequirements("Принимает id абонента и сумму");
+        return request;
+    }
+
     private OperationVersion savedOperationVersion() {
         ArgumentCaptor<OperationVersion> saved = ArgumentCaptor.forClass(OperationVersion.class);
         verify(operationVersionRepository).save(saved.capture());

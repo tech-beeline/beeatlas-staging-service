@@ -31,11 +31,13 @@ import ru.beeline.staging.service.ArtifactNoticeService;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.Set;
 
 @Slf4j
 @Component
@@ -85,10 +87,11 @@ public class UseCaseManualOperations implements ArtifactManualOperations {
         Map<String, UseCaseDraft.Step> draftSteps = new HashMap<>();
         draft.steps().forEach(step -> draftSteps.put(step.partId(), step));
 
-        List<UseCasePauseContext.Participant> participants = participants(draft, productDecisions(runId));
         List<UseCasePauseContext.Operation> operations = draft.operations().stream()
                 .map(operation -> operation(operation, stepsByPart, draftSteps))
                 .toList();
+        List<UseCasePauseContext.Participant> participants = participants(draft, productDecisions(runId),
+                nonCallOnlyAliases(operations));
 
         UseCasePauseContext.Header header = new UseCasePauseContext.Header(version.extUid(), version.name(),
                 text(readJson(version.jsonData()), "bi_step_code"), version.projectCode());
@@ -121,8 +124,27 @@ public class UseCaseManualOperations implements ArtifactManualOperations {
         return byParticipant;
     }
 
+    private static Set<String> nonCallOnlyAliases(List<UseCasePauseContext.Operation> operations) {
+        Map<String, Boolean> onlyNonCalls = new HashMap<>();
+        for (UseCasePauseContext.Operation operation : operations) {
+            if (operation.toAlias() == null) {
+                continue;
+            }
+            boolean nonCall = UseCasePauseContext.NOT_A_CALL.equals(operation.status());
+            onlyNonCalls.merge(operation.toAlias(), nonCall, Boolean::logicalAnd);
+        }
+        Set<String> aliases = new HashSet<>();
+        onlyNonCalls.forEach((alias, nonCall) -> {
+            if (nonCall) {
+                aliases.add(alias);
+            }
+        });
+        return aliases;
+    }
+
     private static List<UseCasePauseContext.Participant> participants(UseCaseDraft draft,
-                                                                      Map<String, JsonNode> productDecisions) {
+                                                                      Map<String, JsonNode> productDecisions,
+                                                                      Set<String> nonCallOnlyAliases) {
         List<UseCasePauseContext.Participant> participants = new ArrayList<>();
         for (UseCaseDraft.Participant participant : draft.participants()) {
             JsonNode decision = productDecisions.get(participant.alias());
@@ -130,6 +152,9 @@ public class UseCaseManualOperations implements ArtifactManualOperations {
                 participants.add(new UseCasePauseContext.Participant(participant.alias(), participant.name(), true,
                         text(decision, "productAlias"), text(decision, "productName"),
                         UseCasePauseContext.SOURCE_ARCHITECT));
+            } else if (!participant.resolved() && nonCallOnlyAliases.contains(participant.alias())) {
+                participants.add(new UseCasePauseContext.Participant(participant.alias(), participant.name(), true,
+                        null, null, UseCasePauseContext.SOURCE_NOT_A_CALL));
             } else {
                 participants.add(new UseCasePauseContext.Participant(participant.alias(), participant.name(),
                         participant.resolved(), participant.productAlias(), participant.productName(),

@@ -46,6 +46,9 @@ public class PipelineHitlService {
     private static final String DECLINED_STATUS = "completed_without_publish";
     private static final String DEFAULT_CANCEL_REASON = "Отменено пользователем";
     private static final Set<String> REVIEW_STATUSES = Set.of("awaiting_review", REVIEWING_STATUS);
+    private static final Set<String> OPERATION_DECISIONS = Set.of(UseCaseMappingRequest.MAP_EXISTING,
+            UseCaseMappingRequest.PLANNED, UseCaseMappingRequest.EXISTS_UNSPECIFIED, UseCaseMappingRequest.DEVELOP,
+            UseCaseMappingRequest.NOT_A_CALL);
 
     private final PipelineRunRepository pipelineRunRepository;
     private final ImportDecisionRepository importDecisionRepository;
@@ -204,12 +207,17 @@ public class PipelineHitlService {
             }
             return;
         }
-        if (!UseCaseMappingRequest.MAP_EXISTING.equals(type) && !UseCaseMappingRequest.PLANNED.equals(type)) {
+        if (type == null || !OPERATION_DECISIONS.contains(type)) {
             throw new PipelineRunBadRequestException("Недопустимый тип решения " + type
-                    + ": допустимы map_existing, planned, product");
+                    + ": допустимы map_existing, planned, product, exists_unspecified, develop, not_a_call");
         }
         if (isBlank(request.getOperationId())) {
-            throw new PipelineRunBadRequestException("Поле operationId обязательно для map_existing и planned");
+            throw new PipelineRunBadRequestException(
+                    "Поле operationId обязательно для map_existing, planned, exists_unspecified, develop и not_a_call");
+        }
+        if (UseCaseMappingRequest.DEVELOP.equals(type) && (isBlank(request.getProductAlias())
+                || isBlank(request.getInterfaceCode()) || isBlank(request.getRequirements()))) {
+            throw new PipelineRunBadRequestException("Для develop требуются productAlias, interfaceCode и requirements");
         }
         UseCaseMappingRequest.ConnectionOperation connection = request.getConnectionOperation();
         if (UseCaseMappingRequest.MAP_EXISTING.equals(type) && (connection == null || connection.getId() == null)) {

@@ -82,7 +82,8 @@ public class UseCaseCanonicalRepository {
     private static final String UPDATE_STEP_DECISION = """
             UPDATE staging.usecase_step_versions
                SET call_status = ?,
-                   json_data = (COALESCE(json_data, '{}'::jsonb) - 'reason' - 'suggestion') || CAST(? AS jsonb)
+                   json_data = (COALESCE(json_data, '{}'::jsonb) - 'reason' - 'suggestion' - 'requirements'
+                                - 'interface_name' - 'protocol') || CAST(? AS jsonb)
              WHERE id = ?
             """;
 

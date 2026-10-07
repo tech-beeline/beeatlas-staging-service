@@ -184,6 +184,54 @@ class UseCaseManualOperationsTest {
     }
 
     @Test
+    @DisplayName("exists_unspecified и not_a_call — статус как есть, source=architect_decision, без привязки")
+    void describesTheNewArchitectDecisions() {
+        givenCrmStep("not_a_call");
+
+        JsonNode notify = manualOperations.pauseContext(RUN_ID).path("operations").get(2);
+
+        assertThat(notify.path("status").asText()).isEqualTo("not_a_call");
+        assertThat(notify.path("source").asText()).isEqualTo("architect_decision");
+        assertThat(notify.has("reason")).isFalse();
+        assertThat(notify.has("connectionOperation")).isFalse();
+
+        givenCrmStep("exists_unspecified");
+
+        assertThat(manualOperations.pauseContext(RUN_ID).path("operations").get(2).path("status").asText())
+                .isEqualTo("exists_unspecified");
+    }
+
+    @Test
+    @DisplayName("Участник вне CMDB, все входящие вызовы которого not_a_call, — не «Не распознано»: resolved, source=not_a_call")
+    void doesNotFlagAParticipantWithOnlyNonCalls() {
+        givenCrmStep("not_a_call");
+
+        JsonNode crm = manualOperations.pauseContext(RUN_ID).path("participants").get(2);
+
+        assertThat(crm.path("resolved").asBoolean()).isTrue();
+        assertThat(crm.has("productAlias")).isFalse();
+        assertThat(crm.path("source").asText()).isEqualTo("not_a_call");
+    }
+
+    @Test
+    @DisplayName("Участник вне CMDB с вызовом, по которому другое решение, остаётся нераспознанным")
+    void keepsAParticipantUnresolvedWhenItHasOtherCalls() {
+        givenCrmStep("exists_unspecified");
+
+        JsonNode crm = manualOperations.pauseContext(RUN_ID).path("participants").get(2);
+
+        assertThat(crm.path("resolved").asBoolean()).isFalse();
+        assertThat(crm.has("source")).isFalse();
+    }
+
+    private void givenCrmStep(String callStatus) {
+        List<StepRow> steps = new ArrayList<>(UseCaseReviewFixture.steps());
+        steps.set(2, new StepRow(892L, "P-03", "POST /api/v1/clients/notify", 3, "main", callStatus, "action", "{}",
+                null, null, null, null, null, null, null, null, null, null));
+        when(canonicalRepository.findSteps(USECASE_VERSION_ID)).thenReturn(steps);
+    }
+
+    @Test
     @DisplayName("Продукт, выбранный архитектором, — участник resolved с source=architect_decision")
     void showsTheProductChosenByTheArchitect() {
         when(importDecisionRepository.findByRunId(RUN_ID)).thenReturn(List.of(new ImportDecision(5L, RUN_ID,
