@@ -34,7 +34,8 @@ class PipelineRunDeclineTest {
         pipelineRunRepository = mock(PipelineRunRepository.class);
         pipelineExecutionService = mock(PipelineExecutionService.class);
         service = new PipelineHitlService(pipelineRunRepository, mock(ImportDecisionRepository.class),
-                pipelineExecutionService, new SimpleMeterRegistry(), mock(ManualOperations.class));
+                pipelineExecutionService, new SimpleMeterRegistry(), mock(ManualOperations.class),
+                mock(ru.beeline.staging.pipeline.manual.UseCaseMappingService.class));
     }
 
     @Test

@@ -28,7 +28,6 @@ public class E2eProductsPublisher {
     private final ActualE2eScenarioRepository actualE2eScenarioRepository;
     private final E2eV2PublishRequestMapper e2ePublishRequestMapper;
     private final E2eProductsClient e2eProductsClient;
-    private final CxBiStepRelationsPublisher cxBiStepRelationsPublisher;
     private final ArtifactNoticeService artifactNoticeService;
     private final ObjectMapper objectMapper;
 
@@ -62,8 +61,6 @@ public class E2eProductsPublisher {
             recordPublishFailure(artifactUid, rawDataRefId, pipelineRunId, e);
             throw e;
         }
-
-        cxBiStepRelationsPublisher.publish(root, artifactUid, rawDataRefId, pipelineRunId);
     }
 
     private void recordPublishFailure(String artifactUid, Long rawDataRefId, Long pipelineRunId, Exception e) {

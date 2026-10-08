@@ -66,8 +66,9 @@ public class PublisherStage implements ArtifactPipelineStage {
             Map<String, Object> summary =
                     new HashMap<>(publisher.publish(uid, type, run.getRawDataRefId(), runId));
 
-            pipelineRunService.completeStage(stageLogId, "published=" + summary.get("published"),
-                    StageSupport.buildSummary(summary));
+            String outputData = "published=" + summary.get("published")
+                    + (summary.get("reason") != null ? " reason=" + summary.get("reason") : "");
+            pipelineRunService.completeStage(stageLogId, outputData, StageSupport.buildSummary(summary));
             pipelineRunService.completeRun(runId);
         } catch (Exception e) {
             pipelineRunService.failStage(stageLogId, runId, stageName(), e.getMessage());

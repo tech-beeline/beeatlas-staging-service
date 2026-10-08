@@ -15,11 +15,13 @@ import ru.beeline.staging.domain.PipelineRun;
 import ru.beeline.staging.domain.canonical.OperationVersion;
 import ru.beeline.staging.dto.notice.ArtifactNotice;
 import ru.beeline.staging.dto.usecase.ImportDecision;
+import ru.beeline.staging.dto.usecase.UseCaseDraft;
 import ru.beeline.staging.dto.usecase.UseCasePauseContext;
 import ru.beeline.staging.exception.PipelineRunBadRequestException;
 import ru.beeline.staging.exception.PipelineRunConflictException;
 import ru.beeline.staging.exception.PipelineRunNotFoundException;
 import ru.beeline.staging.pipeline.saver.JsonDataValidator;
+import ru.beeline.staging.repository.ImportDecisionRepository;
 import ru.beeline.staging.repository.PipelineRunRepository;
 import ru.beeline.staging.repository.UseCaseCanonicalRepository;
 import ru.beeline.staging.repository.UseCaseCanonicalRepository.StepRow;
@@ -28,10 +30,14 @@ import ru.beeline.staging.repository.canonical.OperationVersionRepository;
 import ru.beeline.staging.service.ArtifactNoticeService;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Objects;
+import java.util.Set;
 
 @Slf4j
 @Component
@@ -45,13 +51,15 @@ public class UseCaseManualOperations implements ArtifactManualOperations {
     private static final String DECISION_MAP_EXISTING = "usecase.saver.decision.map_existing";
     private static final String DECISION_PLANNED = "usecase.saver.decision.planned";
     private static final String DECISION_FAILED = "usecase.saver.decision.apply_failed";
-    private static final String SUGGESTION_BOTH = "map_existing | planned";
-    private static final String SUGGESTION_PLANNED = "planned";
+    private static final String CALL_STATUS_CONFIRMED = "confirmed";
+    private static final String SUGGESTION_MAP_OR_PLAN = "map_existing | planned";
+    private static final String SUGGESTION_PRODUCT_OR_PLAN = "product | planned";
 
     private final UseCaseCanonicalRepository canonicalRepository;
     private final OperationVersionRepository operationVersionRepository;
     private final PipelineRunRepository      pipelineRunRepository;
     private final ArtifactNoticeService      noticeService;
+    private final ImportDecisionRepository   importDecisionRepository;
     private final ObjectMapper               objectMapper;
 
     @Override
@@ -60,36 +68,163 @@ public class UseCaseManualOperations implements ArtifactManualOperations {
     }
 
     @Override
+    public boolean resolutionRequiredForApply() {
+        return false;
+    }
+
+    @Override
     public JsonNode pauseContext(Long runId) {
+        UseCaseDraft draft = pipelineRunRepository.findById(runId).map(this::draftOf).orElse(null);
+        if (draft == null) {
+            return null;
+        }
         UseCaseVersionRow version = canonicalRepository.findVersionByRunId(runId).orElse(null);
         if (version == null) {
             return null;
         }
-        JsonNode versionAttributes = readJson(version.jsonData());
-        List<UseCasePauseContext.Part> mapped = new ArrayList<>();
-        List<UseCasePauseContext.Part> unmapped = new ArrayList<>();
+        Map<String, StepRow> stepsByPart = new HashMap<>();
+        canonicalRepository.findSteps(version.id()).forEach(step -> stepsByPart.put(step.extUid(), step));
+        Map<String, UseCaseDraft.Step> draftSteps = new HashMap<>();
+        draft.steps().forEach(step -> draftSteps.put(step.partId(), step));
 
-        for (StepRow step : canonicalRepository.findSteps(version.id())) {
-            JsonNode attributes = readJson(step.jsonData());
-            UseCasePauseContext.Target target = new UseCasePauseContext.Target(step.id(),
-                    step.calleeOperationVersionId(), step.operationType(), step.operationName(),
-                    step.productAlias(), step.interfaceCode());
+        List<UseCasePauseContext.Operation> operations = draft.operations().stream()
+                .map(operation -> operation(operation, stepsByPart, draftSteps))
+                .toList();
+        List<UseCasePauseContext.Participant> participants = participants(draft, productDecisions(runId),
+                nonCallOnlyAliases(operations));
 
-            if (step.callStatus() == null) {
-                unmapped.add(new UseCasePauseContext.Part(step.extUid(), step.seq(), step.scenarioType(),
-                        step.stepType(), step.name(), null, target,
-                        UseCasePauseContext.ConnectionOperation.EMPTY, text(attributes, "reason"),
-                        suggestionFor(step)));
+        UseCasePauseContext.Header header = new UseCasePauseContext.Header(version.extUid(), version.name(),
+                text(readJson(version.jsonData()), "bi_step_code"), version.projectCode());
+        return objectMapper.valueToTree(new UseCasePauseContext(header, version.branchName(), participants,
+                operations));
+    }
+
+    UseCaseDraft draftOf(PipelineRun run) {
+        if (run.getDraftJson() == null || run.getDraftJson().isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(run.getDraftJson(), UseCaseDraft.class);
+        } catch (Exception e) {
+            log.warn("draft_json запуска {} не читается как контекст сверки UseCase", run.getId(), e);
+            return null;
+        }
+    }
+
+    private Map<String, JsonNode> productDecisions(Long runId) {
+        Map<String, JsonNode> byParticipant = new HashMap<>();
+        for (ImportDecision decision : importDecisionRepository.findByRunId(runId)) {
+            if (UseCaseMappingService.DECISION_PRODUCT.equals(decision.decisionType())
+                    && decision.partId() != null
+                    && decision.partId().startsWith(UseCaseMappingService.PARTICIPANT_PREFIX)) {
+                byParticipant.put(decision.partId().substring(UseCaseMappingService.PARTICIPANT_PREFIX.length()),
+                        readJson(decision.targetJson()));
+            }
+        }
+        return byParticipant;
+    }
+
+    private static Set<String> nonCallOnlyAliases(List<UseCasePauseContext.Operation> operations) {
+        Map<String, Boolean> onlyNonCalls = new HashMap<>();
+        for (UseCasePauseContext.Operation operation : operations) {
+            if (operation.toAlias() == null) {
+                continue;
+            }
+            boolean nonCall = UseCasePauseContext.NOT_A_CALL.equals(operation.status());
+            onlyNonCalls.merge(operation.toAlias(), nonCall, Boolean::logicalAnd);
+        }
+        Set<String> aliases = new HashSet<>();
+        onlyNonCalls.forEach((alias, nonCall) -> {
+            if (nonCall) {
+                aliases.add(alias);
+            }
+        });
+        return aliases;
+    }
+
+    private static List<UseCasePauseContext.Participant> participants(UseCaseDraft draft,
+                                                                      Map<String, JsonNode> productDecisions,
+                                                                      Set<String> nonCallOnlyAliases) {
+        List<UseCasePauseContext.Participant> participants = new ArrayList<>();
+        for (UseCaseDraft.Participant participant : draft.participants()) {
+            JsonNode decision = productDecisions.get(participant.alias());
+            if (decision != null) {
+                participants.add(new UseCasePauseContext.Participant(participant.alias(), participant.name(), true,
+                        text(decision, "productAlias"), text(decision, "productName"),
+                        UseCasePauseContext.SOURCE_ARCHITECT));
+            } else if (!participant.resolved() && nonCallOnlyAliases.contains(participant.alias())) {
+                participants.add(new UseCasePauseContext.Participant(participant.alias(), participant.name(), true,
+                        null, null, UseCasePauseContext.SOURCE_NOT_A_CALL));
             } else {
-                mapped.add(new UseCasePauseContext.Part(step.extUid(), step.seq(), step.scenarioType(),
-                        step.stepType(), step.name(), step.callStatus(), target,
-                        connectionOf(step), null, null));
+                participants.add(new UseCasePauseContext.Participant(participant.alias(), participant.name(),
+                        participant.resolved(), participant.productAlias(), participant.productName(),
+                        participant.resolved() ? UseCasePauseContext.SOURCE_CMDB : null));
+            }
+        }
+        return participants;
+    }
+
+    private UseCasePauseContext.Operation operation(UseCaseDraft.Operation operation, Map<String, StepRow> stepsByPart,
+                                                    Map<String, UseCaseDraft.Step> draftSteps) {
+        List<StepRow> rows = operation.partIds().stream().map(stepsByPart::get).filter(Objects::nonNull).toList();
+        StepRow first = rows.isEmpty() ? null : rows.get(0);
+        String status = statusOf(first == null ? null : first.callStatus());
+        boolean unmapped = UseCasePauseContext.UNMAPPED.equals(status);
+        Long operationVersionId = first == null ? null : first.calleeOperationVersionId();
+
+        String source = null;
+        if (UseCasePauseContext.MATCHED.equals(status)) {
+            source = UseCasePauseContext.SOURCE_AUTO;
+        } else if (!unmapped) {
+            source = UseCasePauseContext.SOURCE_ARCHITECT;
+        }
+        String reason = null;
+        String suggestion = null;
+        if (unmapped) {
+            String stepReason = first == null ? null : text(readJson(first.jsonData()), "reason");
+            reason = stepReason != null ? stepReason : operation.reason();
+            suggestion = operationVersionId != null ? SUGGESTION_MAP_OR_PLAN : SUGGESTION_PRODUCT_OR_PLAN;
+        }
+
+        UseCasePauseContext.OperationVersion version = operationVersionId == null ? null
+                : new UseCasePauseContext.OperationVersion(operationVersionId, first.operationName(),
+                first.operationType(), first.interfaceCode(), first.interfaceName(), first.containerCode(),
+                first.productAlias(), first.productName());
+
+        UseCasePauseContext.ConnectionOperation connection = null;
+        if ((UseCasePauseContext.MATCHED.equals(status) || UseCasePauseContext.ARCHITECT_SPECIFIED.equals(status))
+                && first.connectionOperationId() != null) {
+            JsonNode matched = readJson(first.matchedOperationJson());
+            connection = new UseCasePauseContext.ConnectionOperation(first.connectionOperationId(),
+                    text(matched, "type"), text(matched, "name"), text(matched, "interfaceCode"),
+                    text(matched, "containerCode"), text(matched, "productAlias"));
+        }
+
+        List<UseCasePauseContext.Step> steps = new ArrayList<>();
+        for (String partId : operation.partIds()) {
+            UseCaseDraft.Step step = draftSteps.get(partId);
+            StepRow row = stepsByPart.get(partId);
+            if (step != null) {
+                steps.add(new UseCasePauseContext.Step(partId, step.seq(), step.scenarioType(), step.stepType(),
+                        step.name(), step.fromAlias(), row != null ? row.id() : step.stepVersionId()));
             }
         }
 
-        UseCasePauseContext.Header header = new UseCasePauseContext.Header(version.extUid(), version.name(),
-                text(versionAttributes, "bi_step_code"), version.projectCode());
-        return objectMapper.valueToTree(new UseCasePauseContext(header, version.branchName(), mapped, unmapped));
+        return new UseCasePauseContext.Operation(operation.operationId(), operation.toAlias(), operation.type(),
+                operation.path(), operation.unknown(), status, source, reason, suggestion, version, connection,
+                operation.match(), steps);
+    }
+
+    private static String statusOf(String callStatus) {
+        if (callStatus == null) {
+            return UseCasePauseContext.UNMAPPED;
+        }
+        return switch (callStatus) {
+            case CALL_STATUS_CONFIRMED -> UseCasePauseContext.MATCHED;
+            case CALL_STATUS_ARCHITECT_SPECIFIED -> UseCasePauseContext.ARCHITECT_SPECIFIED;
+            case CALL_STATUS_PLANNED -> UseCasePauseContext.PLANNED;
+            default -> callStatus;
+        };
     }
 
     @Override
@@ -212,20 +347,6 @@ public class UseCaseManualOperations implements ArtifactManualOperations {
         } catch (Exception e) {
             throw new IllegalStateException("Не удалось записать matched_operation", e);
         }
-    }
-
-    private static String suggestionFor(StepRow step) {
-        return step.calleeOperationVersionId() != null ? SUGGESTION_BOTH : SUGGESTION_PLANNED;
-    }
-
-    private UseCasePauseContext.ConnectionOperation connectionOf(StepRow step) {
-        if (step.connectionOperationId() == null) {
-            return UseCasePauseContext.ConnectionOperation.EMPTY;
-        }
-        JsonNode matched = readJson(step.matchedOperationJson());
-        return new UseCasePauseContext.ConnectionOperation(step.connectionOperationId(),
-                text(matched, "type"), text(matched, "name"), text(matched, "interfaceCode"),
-                text(matched, "containerCode"), text(matched, "productAlias"));
     }
 
     private void saveNotice(PipelineRun run, String code, String level, String entityUid, String message,

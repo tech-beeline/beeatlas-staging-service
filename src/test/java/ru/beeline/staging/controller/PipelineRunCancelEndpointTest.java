@@ -43,7 +43,8 @@ class PipelineRunCancelEndpointTest {
         PipelineRunHitlController controller = new PipelineRunHitlController(
                 mock(PipelineRunImportService.class),
                 new PipelineHitlService(pipelineRunRepository, mock(ImportDecisionRepository.class),
-                        mock(PipelineExecutionService.class), new SimpleMeterRegistry(), manualOperations),
+                        mock(PipelineExecutionService.class), new SimpleMeterRegistry(), manualOperations,
+                        mock(ru.beeline.staging.pipeline.manual.UseCaseMappingService.class)),
                 new PipelineRunAccessGuard(pipelineRunRepository, mock(ru.beeline.staging.client.AuthUserClient.class)));
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new PipelineRunImportExceptionHandler())
@@ -128,9 +129,11 @@ class PipelineRunCancelEndpointTest {
     }
 
     @Test
-    @DisplayName("POST /apply при нерешённой части — 409 {error, unresolvedParts}")
+    @DisplayName("POST /apply при нерешённой части там, где решения обязательны, — 409 {error, unresolvedParts}")
     void rejectsApplyWithUnresolvedParts() throws Exception {
         givenRun("awaiting_review");
+        org.mockito.Mockito.when(manualOperations.resolutionRequiredForApply(org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(true);
 
         mockMvc.perform(post("/api/v1/pipeline-runs/{runId}/apply", RUN_ID).accept(MediaType.APPLICATION_JSON))
                 .andExpect(status().isConflict())

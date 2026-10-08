@@ -12,6 +12,7 @@ public record ScanRunDetails(
         String sourceName,
         LocalDateTime startedAt,
         LocalDateTime completedAt,
+        long durationMs,
         List<ChildStat> childStats,
         List<ChildStat> childStatsSnapshot
 ) {}

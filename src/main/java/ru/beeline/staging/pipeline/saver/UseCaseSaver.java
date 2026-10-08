@@ -4,12 +4,15 @@
 
 package ru.beeline.staging.pipeline.saver;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import ru.beeline.staging.domain.ArtifactBatch;
+import ru.beeline.staging.domain.PipelineRun;
 import ru.beeline.staging.domain.canonical.ContainerVersion;
 import ru.beeline.staging.domain.canonical.InterfaceVersion;
 import ru.beeline.staging.domain.canonical.OperationVersion;
@@ -18,6 +21,7 @@ import ru.beeline.staging.dto.notice.ArtifactNotice;
 import ru.beeline.staging.dto.notice.SaveResult;
 import ru.beeline.staging.pipeline.transformer.E2ESequenceSnapshot;
 import ru.beeline.staging.pipeline.transformer.UseCaseSnapshot;
+import ru.beeline.staging.repository.PipelineRunRepository;
 import ru.beeline.staging.repository.UseCaseCanonicalRepository;
 import ru.beeline.staging.repository.UseCaseCanonicalRepository.StepVersionRow;
 import ru.beeline.staging.repository.UseCaseLandscapeRepository;
@@ -50,6 +54,7 @@ public class UseCaseSaver implements ArtifactSaver {
     private final OperationMatchService      operationMatchService;
     private final PipelineRunService         pipelineRunService;
     private final RunBranchResolver          runBranchResolver;
+    private final PipelineRunRepository      pipelineRunRepository;
     private final ObjectMapper               objectMapper;
 
     @Override
@@ -92,6 +97,7 @@ public class UseCaseSaver implements ArtifactSaver {
                 artifactUid, header.getName(), header.getProjectCode(), branch, json(usecaseAttributes));
 
         List<ArtifactNotice> notices = new ArrayList<>();
+        Map<String, Long> stepVersionIds = new HashMap<>();
         int unmatched = 0;
         for (UseCaseSnapshot.Step step : snapshot.getSteps()) {
             OperationVersion callee = operationsByExtUid.get(step.getCalleeOperationExtUid());
@@ -113,14 +119,18 @@ public class UseCaseSaver implements ArtifactSaver {
                 notices.add(unmappedNotice(rawDataRefId, artifactUid, step.getPartId(), step.getReason(), suggestion));
             }
 
-            canonicalRepository.insertStepVersion(new StepVersionRow(usecaseVersionId,
+            Long stepVersionId = canonicalRepository.insertStepVersion(new StepVersionRow(usecaseVersionId,
                     caller != null ? caller.getId() : null,
                     callee != null ? callee.getId() : null,
                     step.getPartId(), step.getName(), step.getSeq(), step.getScenarioType(),
                     matched ? CALL_STATUS_CONFIRMED : null, step.getStepType(), branch, json(attributes)));
+            if (stepVersionId != null) {
+                stepVersionIds.put(step.getPartId(), stepVersionId);
+            }
         }
 
         pipelineRunService.saveNotices(rawDataRefId, notices);
+        linkDraftToCanon(runId, operationsByExtUid, stepVersionIds);
 
         log.info("Saved usecase uid={} run={} branch={}: usecaseVersionId={} steps={} unmatched={} operations={}",
                 artifactUid, runId, branch, usecaseVersionId, snapshot.getSteps().size(), unmatched,
@@ -170,6 +180,29 @@ public class UseCaseSaver implements ArtifactSaver {
                     draft.getConnectionOperationId(), draft.getConnectionInterfaceId(), draft.getMatchedOperation()));
         }
         return operationsByExtUid;
+    }
+
+    private void linkDraftToCanon(Long runId, Map<String, OperationVersion> operationsByExtUid,
+                                  Map<String, Long> stepVersionIds) throws Exception {
+        String draftJson = pipelineRunRepository.findById(runId).map(PipelineRun::getDraftJson).orElse(null);
+        if (draftJson == null || draftJson.isBlank()) {
+            return;
+        }
+        JsonNode draft = objectMapper.readTree(draftJson);
+        for (JsonNode operation : draft.path("operations")) {
+            OperationVersion version = operation.hasNonNull("extUid")
+                    ? operationsByExtUid.get(operation.get("extUid").asText()) : null;
+            if (version != null && version.getId() != null) {
+                ((ObjectNode) operation).put("operationVersionId", version.getId());
+            }
+        }
+        for (JsonNode step : draft.path("steps")) {
+            Long stepVersionId = stepVersionIds.get(step.path("partId").asText());
+            if (stepVersionId != null) {
+                ((ObjectNode) step).put("stepVersionId", stepVersionId);
+            }
+        }
+        pipelineRunRepository.saveDraftJson(runId, objectMapper.writeValueAsString(draft));
     }
 
     private ArtifactNotice unmappedNotice(long rawDataRefId, String artifactUid, String partId, String reason,

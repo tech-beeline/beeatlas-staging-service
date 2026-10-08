@@ -413,6 +413,42 @@ class PlantUmlE2eDecomposerTest {
     }
 
     @Test
+    @DisplayName("SOAP- и gRPC-вызовы получают свой тип, имя — слово после типа, и уходят на сопоставление")
+    void recognizesSoapAndGrpcCalls() {
+        when(cmdbAliasLookup.resolveAll(anySet())).thenReturn(Map.of(
+                SHOWCASE, new ResolvedParticipant(SHOWCASE, "Showcase", Kind.SYSTEM),
+                MOBILE, new ResolvedParticipant(MOBILE, "Mobile", Kind.SYSTEM)));
+        MatchedArchOperation soap = match(MOBILE, "getBalance", "SOAP", "ext_billing", "ext_container_billing");
+        when(productServiceClient.searchMatchedOperations(anyList())).thenReturn(List.of(soap));
+
+        PlantUmlE2eDecomposer.Result result = decomposer.decompose("""
+                @startuml
+                participant fdmshowcaseapp
+                participant mobileapp
+                fdmshowcaseapp -> mobileapp: Вызов soap getBalance по абоненту
+                mobileapp -> fdmshowcaseapp: GRPC ProfileService/GetProfile
+                @enduml
+                """, UID, "Витрина", null);
+
+        assertThat(result.snapshot().getOperations())
+                .extracting(E2ESequenceSnapshot.OperationDraft::getType, E2ESequenceSnapshot.OperationDraft::getName)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("SOAP", "getBalance"),
+                        org.assertj.core.groups.Tuple.tuple("gRPC", "ProfileService/GetProfile"));
+        assertThat(result.snapshot().getOperations().get(0).getConnectionOperationId()).isEqualTo(soap.getId());
+        assertThat(result.notices()).extracting(ArtifactNotice::code)
+                .doesNotContain(PlantUmlE2eDecomposer.UNKNOWN_REQUEST);
+
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<List<OperationMatchCandidate>> captor =
+                org.mockito.ArgumentCaptor.forClass(List.class);
+        verify(productServiceClient).searchMatchedOperations(captor.capture());
+        assertThat(captor.getValue())
+                .extracting(OperationMatchCandidate::getMethodName, OperationMatchCandidate::getMethodType)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("getBalance", "SOAP"),
+                        org.assertj.core.groups.Tuple.tuple("ProfileService/GetProfile", "gRPC"));
+    }
+
+    @Test
     @DisplayName("Совпадение с другим именем параметра сшивается по эху запроса")
     void stitchesAMatchWhoseCatalogNameDiffersFromTheRequestedPath() {
         when(cmdbAliasLookup.resolveAll(anySet())).thenReturn(Map.of(

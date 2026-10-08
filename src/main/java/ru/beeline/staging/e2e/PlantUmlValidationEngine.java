@@ -19,16 +19,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class PlantUmlValidationEngine {
-
-    private static final Pattern REST_CALL = Pattern.compile(
-            "(?i)\\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\s+(\\S+)");
 
     private static final int MAX_PARTICIPANTS = 300;
 
@@ -109,19 +104,19 @@ public class PlantUmlValidationEngine {
                                List<RecognizedCall> recognizedCalls,
                                List<UnrecognizedCall> unrecognizedCalls, List<Finding> findings) {
         String elementRef = message.fromAlias() + "->" + message.toAlias();
-        Matcher matcher = REST_CALL.matcher(message.label());
-        if (!matcher.find()) {
+        OperationCall operationCall = OperationCall.parse(message.label());
+        if (operationCall.unknown()) {
             findings.add(Finding.warning("e2e.validation.call.no_rest_endpoint",
-                    "В сообщении не указан REST-вызов (ожидается формат 'МЕТОД /путь', например"
-                            + " 'GET /api/v1/order'). Если это не REST-вызов, а обычный текст — предупреждение"
-                            + " можно игнорировать.",
+                    "В сообщении не указан вызов (ожидается формат 'МЕТОД /путь', 'SOAP операция' или"
+                            + " 'gRPC метод', например 'GET /api/v1/order'). Если это не вызов, а обычный текст —"
+                            + " предупреждение можно игнорировать.",
                     message.line(), message.line(), elementRef));
             unrecognizedCalls.add(new UnrecognizedCall(message.fromAlias(), message.toAlias(), message.label(), message.line()));
             return;
         }
 
-        String method = matcher.group(1).toUpperCase(Locale.ROOT);
-        String path = matcher.group(2);
+        String method = operationCall.type();
+        String path = operationCall.name();
 
         CmdbAliasLookup.ResolvedParticipant receiver = resolvedByPlantUmlAlias.get(message.toAlias());
         if (receiver == null) {

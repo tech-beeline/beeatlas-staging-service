@@ -10,9 +10,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import ru.beeline.staging.dto.rundetails.PipelineRunDetails;
 import ru.beeline.staging.dto.rundetails.PipelineStageLogDto;
+import ru.beeline.staging.dto.rundetails.StageDurations;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -60,7 +62,7 @@ public class PipelineRunDetailsRepository {
             WHERE r.id = ?
             """;
 
-    private static final String SELECT_USER_RUNS = """
+    private static final String SELECT_RUNS = """
             SELECT
                 r.id AS run_id,
                 COALESCE(r.parent_run_id, r.id) AS scan_run_id,
@@ -99,7 +101,17 @@ public class PipelineRunDetailsRepository {
                 LEFT JOIN staging.source_systems s ON s.id = c.source_system_id
                 LEFT JOIN staging.artifact_batches b
                     ON b.artifact_uid = r.artifact_uid AND b.artifact_type = r.artifact_type AND b.is_current = true
+            """;
+
+    private static final String SELECT_USER_RUNS = SELECT_RUNS + """
             WHERE r.created_by_user_id = ?
+              AND (CAST(? AS text) IS NULL OR lower(r.artifact_type) = lower(CAST(? AS text)))
+            ORDER BY r.started_at DESC, r.id DESC
+            LIMIT ? OFFSET ?
+            """;
+
+    private static final String SELECT_ARTIFACT_RUNS = SELECT_RUNS + """
+            WHERE lower(r.artifact_uid) = lower(?)
               AND (CAST(? AS text) IS NULL OR lower(r.artifact_type) = lower(CAST(? AS text)))
             ORDER BY r.started_at DESC, r.id DESC
             LIMIT ? OFFSET ?
@@ -123,7 +135,15 @@ public class PipelineRunDetailsRepository {
                 userId, artifactType, artifactType, limit, offset);
     }
 
+    public List<PipelineRunDetails> findByArtifactUid(String artifactUid, String artifactType, int limit, int offset) {
+        return stagingJdbcTemplate.query(SELECT_ARTIFACT_RUNS, this::mapDetails,
+                artifactUid, artifactType, artifactType, limit, offset);
+    }
+
     private PipelineRunDetails mapDetails(ResultSet rs, int rowNum) throws SQLException {
+        LocalDateTime completedAt = rs.getTimestamp("completed_at") != null
+                ? rs.getTimestamp("completed_at").toLocalDateTime() : null;
+        List<PipelineStageLogDto> stages = parseStages(rs.getString("stages"));
         return new PipelineRunDetails(
                 rs.getLong("run_id"),
                 rs.getLong("scan_run_id"),
@@ -134,10 +154,11 @@ public class PipelineRunDetailsRepository {
                 rs.getString("source_name"),
                 rs.getTimestamp("started_at").toLocalDateTime(),
                 rs.getTimestamp("execution_started_at") != null ? rs.getTimestamp("execution_started_at").toLocalDateTime() : null,
-                rs.getTimestamp("completed_at") != null ? rs.getTimestamp("completed_at").toLocalDateTime() : null,
+                completedAt,
+                StageDurations.sumMs(stages, completedAt != null, LocalDateTime.now()),
                 (Long) rs.getObject("raw_data_ref_id"),
                 rs.getObject("batch") != null ? rs.getLong("batch") : null,
-                parseStages(rs.getString("stages")));
+                stages);
     }
 
     private List<PipelineStageLogDto> parseStages(String stagesJson) {

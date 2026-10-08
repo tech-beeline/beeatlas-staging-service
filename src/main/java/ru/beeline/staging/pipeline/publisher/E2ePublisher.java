@@ -22,7 +22,7 @@ public class E2ePublisher implements ArtifactPublisher {
     public String moduleCode() { return MODULE_CODE; }
 
     @Override
-    public String description() { return "Publishes the canonical e2e scenario to fdm-products and cx-backend"; }
+    public String description() { return "Publishes the canonical e2e scenario to fdm-products"; }
 
     @Override
     public Map<String, Object> publish(String artifactUid, String artifactType, long rawDataRefId, Long runId) {

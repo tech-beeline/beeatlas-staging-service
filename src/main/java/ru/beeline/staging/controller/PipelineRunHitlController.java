@@ -30,6 +30,8 @@ import ru.beeline.staging.dto.pipelinerun.PipelineRunBadRequestResponse;
 import ru.beeline.staging.dto.pipelinerun.PipelineRunErrorResponse;
 import ru.beeline.staging.dto.pipelinerun.PipelineRunDecisionsRequest;
 import ru.beeline.staging.dto.pipelinerun.PipelineRunDecisionsResponse;
+import ru.beeline.staging.dto.pipelinerun.UseCaseMappingRequest;
+import ru.beeline.staging.dto.pipelinerun.UseCaseMappingResponse;
 import ru.beeline.staging.service.PipelineHitlService;
 import ru.beeline.staging.service.PipelineRunAccessGuard;
 import ru.beeline.staging.service.PipelineRunImportService;
@@ -97,12 +99,57 @@ public class PipelineRunHitlController {
                 .body(pipelineHitlService.decide(runId, request));
     }
 
+    @PostMapping("/{runId}/usecase-mappings")
+    @Operation(summary = "Принять решение по сопоставлению UseCase",
+            description = "Одно решение за запрос для запуска usecase на паузе. type=map_existing — операция "
+                    + "operationId привязывается к операции fdm-products, которую выбрал пользователь: "
+                    + "connectionOperation.id (обязательно), interfaceId и поля для отображения "
+                    + "(call_status шагов операции — architect_specified); "
+                    + "type=planned — операция operationId плановая, привязка к fdm-products снимается "
+                    + "(call_status — planned); type=product — участнику participant указывается продукт "
+                    + "productAlias, для его операций заводятся версии продукта, контейнера, интерфейса и операции, "
+                    + "решение по ним принимается отдельно; type=exists_unspecified — вызов существует, "
+                    + "в спецификации архитектуры отсутствует: привязка снимается, при публикации isPlanned=false "
+                    + "(call_status — exists_unspecified); type=develop — интерфейс или метод разрабатывается "
+                    + "в проекте: productAlias и requirements обязательны; interfaceCode — нет (по умолчанию "
+                    + "интерфейс операции, иначе код по типу и пути вызова), interfaceName и protocol "
+                    + "(по умолчанию UNKNOWN) — нет, версии продукта, контейнера, интерфейса и операции заводятся "
+                    + "только для этой операции, требования публикуются в descriptionOperation (call_status — "
+                    + "planned); type=not_a_call — шаг не является вызовом: привязка и продукт не подставляются, "
+                    + "участник только с такими шагами не считается нераспознанным (call_status — not_a_call). "
+                    + "Решение применяется ко всем шагам операции и "
+                    + "переписывает канон запуска. Запуск переводится в reviewing, в ответе — актуальный result. "
+                    + "400 — некорректное решение, продукт не найден в fdm-products, у участника "
+                    + "нет продукта, запуск не usecase; 403 — решение принимает не автор запуска; 404 — запуск, "
+                    + "операция или участник не найдены; 409 — запуск не в awaiting_review/reviewing или у него нет "
+                    + "контекста сверки.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "202", description = "Решение принято",
+                    content = @Content(schema = @Schema(implementation = UseCaseMappingResponse.class))),
+            @ApiResponse(responseCode = "400", description = "Некорректное решение",
+                    content = @Content(schema = @Schema(implementation = PipelineRunBadRequestResponse.class))),
+            @ApiResponse(responseCode = "403", description = "Решение принимает не автор запуска",
+                    content = @Content(schema = @Schema(implementation = PipelineRunErrorResponse.class))),
+            @ApiResponse(responseCode = "404", description = "Запуск, операция или участник не найдены",
+                    content = @Content(schema = @Schema(implementation = PipelineRunErrorResponse.class))),
+            @ApiResponse(responseCode = "409", description = "Запуск не на паузе или без контекста сверки",
+                    content = @Content(schema = @Schema(implementation = PipelineRunErrorResponse.class)))
+    })
+    public ResponseEntity<UseCaseMappingResponse> mapUseCase(
+            @PathVariable Long runId,
+            @RequestHeader(value = Constant.USER_ID_HEADER, required = false) Integer userId,
+            @RequestBody(required = false) UseCaseMappingRequest request) {
+        pipelineRunAccessGuard.requireAuthor(runId, userId);
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(pipelineHitlService.mapUseCase(runId, request));
+    }
+
     @PostMapping("/{runId}/apply")
     @Operation(summary = "Применить UseCase",
             description = "Переводит запуск из паузы в applying и продолжает цепочку стадией saver: UseCase, шаги "
                     + "и плановые требования пишутся в каноническую модель staging (без публикации в fdm-products). "
-                    + "404 — запуск не найден, 409 — есть части без решений (unresolvedParts) или запуск "
-                    + "не в awaiting_review/reviewing.")
+                    + "Usecase применяется и с несопоставленными операциями — они остаются в каноне без решения. "
+                    + "404 — запуск не найден, 409 — запуск не в awaiting_review/reviewing либо, для типов, где "
+                    + "решения обязательны, есть части без решений (unresolvedParts).")
     @ApiResponses({
             @ApiResponse(responseCode = "202", description = "Применение запущено",
                     content = @Content(schema = @Schema(implementation = ApplyPipelineRunResponse.class))),

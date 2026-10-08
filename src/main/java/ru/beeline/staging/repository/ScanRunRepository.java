@@ -8,11 +8,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import ru.beeline.staging.dto.rundetails.AggregatedStageDurations;
 import ru.beeline.staging.dto.scan.ChildStat;
 import ru.beeline.staging.dto.scan.ScanRun;
 import ru.beeline.staging.dto.scan.ScanRunDetails;
 import ru.beeline.staging.dto.scan.ScanRunPage;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -36,6 +39,38 @@ public class ScanRunRepository {
             JOIN staging.configurations c ON c.id=r.configuration_id
             JOIN staging.source_systems s ON s.id=c.source_system_id
             """ + SCANS_WHERE_CLAUSE;
+
+    private static final String SCAN_DURATIONS_CTES = """
+            cte_scan_runs AS (
+                SELECT s.id AS scan_id, s.id AS run_id
+                FROM cte_scans s
+                UNION
+                SELECT s.id, sa.last_run_id
+                FROM cte_scans s
+                JOIN staging.source_artifacts sa ON sa.last_seen_scan_run_id = s.id
+                WHERE sa.last_run_id IS NOT NULL
+            ), cte_durations AS (
+                SELECT
+                    sr.scan_id,
+                    COALESCE(SUM(GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (l.completed_at - l.started_at)) * 1000)))
+                        FILTER (WHERE l.completed_at IS NOT NULL), 0)::bigint AS completed_ms,
+                    COUNT(*) FILTER (WHERE l.completed_at IS NULL AND pr.completed_at IS NULL) AS running_stages,
+                    COALESCE(SUM(FLOOR(EXTRACT(EPOCH FROM l.started_at) * 1000)::bigint)
+                        FILTER (WHERE l.completed_at IS NULL AND pr.completed_at IS NULL), 0)::bigint
+                        AS running_started_at_ms
+                FROM cte_scan_runs sr
+                JOIN staging.pipeline_runs pr ON pr.id = sr.run_id
+                JOIN staging.pipeline_stage_logs l ON l.run_id = pr.id
+                WHERE l.started_at IS NOT NULL
+                GROUP BY sr.scan_id
+            )
+            """;
+
+    private static final String DURATION_COLUMNS = """
+                COALESCE(d.completed_ms, 0) AS completed_ms,
+                COALESCE(d.running_stages, 0) AS running_stages,
+                COALESCE(d.running_started_at_ms, 0) AS running_started_at_ms,
+            """;
 
     private static final String SELECT_SCAN_RUNS = """
             WITH cte_scans AS (
@@ -69,9 +104,10 @@ public class ScanRunRepository {
                 JOIN staging.pipeline_runs r ON r.id = elem.child_id::bigint
                 WHERE s.child_run_ids IS NOT NULL
                 GROUP BY s.id, r.status
-            )
+            ), """ + SCAN_DURATIONS_CTES + """
             SELECT
                 s.*,
+            """ + DURATION_COLUMNS + """
                 (
                     SELECT jsonb_agg(
                         jsonb_build_object(
@@ -89,12 +125,20 @@ public class ScanRunRepository {
                     FROM cte_childs_snapshot c
                     WHERE c.id=s.id) as child_stats_snapshot
             FROM cte_scans s
+            LEFT JOIN cte_durations d ON d.scan_id = s.id
             ORDER BY started_at DESC, s.id DESC
             """;
 
     private static final String SELECT_SCAN_DETAILS = """
+            WITH cte_scans AS (
+                SELECT r.id
+                FROM staging.pipeline_runs r
+                WHERE r.id = ?
+                  AND r.parent_run_id IS NULL
+            ), """ + SCAN_DURATIONS_CTES + """
             SELECT
                 r.id,
+            """ + DURATION_COLUMNS + """
                 c.code,
                 r.artifact_type,
                 r.status,
@@ -134,6 +178,7 @@ public class ScanRunRepository {
             FROM staging.pipeline_runs r
             JOIN staging.configurations c ON c.id = r.configuration_id
             JOIN staging.source_systems s ON s.id = c.source_system_id
+            LEFT JOIN cte_durations d ON d.scan_id = r.id
             WHERE r.id = ?
               AND r.parent_run_id IS NULL
             """;
@@ -173,6 +218,7 @@ public class ScanRunRepository {
                     rs.getString("source_name"),
                     rs.getTimestamp("started_at").toLocalDateTime(),
                     rs.getTimestamp("completed_at") != null ? rs.getTimestamp("completed_at").toLocalDateTime() : null,
+                    durationMs(rs),
                     childStats,
                     childStatsSnapshot
             );
@@ -200,13 +246,23 @@ public class ScanRunRepository {
                     rs.getString("source_name"),
                     rs.getTimestamp("started_at").toLocalDateTime(),
                     rs.getTimestamp("completed_at") != null ? rs.getTimestamp("completed_at").toLocalDateTime() : null,
+                    durationMs(rs),
                     childStats,
                     childStatsSnapshot
             );
-        }, scanId);
+        }, scanId, scanId);
 
         return results.isEmpty() ? Optional.empty() : Optional.of(results.get(0));
     }
+
+    private long durationMs(ResultSet rs) throws SQLException {
+        return new AggregatedStageDurations(
+                rs.getLong("completed_ms"),
+                rs.getLong("running_stages"),
+                rs.getLong("running_started_at_ms")
+        ).totalMs(LocalDateTime.now());
+    }
+
     private String displayStatus(String status, List<ChildStat> childStats) {
         if (!"completed".equals(status)) {
             return status;

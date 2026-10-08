@@ -16,12 +16,16 @@ import ru.beeline.staging.dto.pipelinerun.CancelPipelineRunResponse;
 import ru.beeline.staging.dto.pipelinerun.DeclinePipelineRunResponse;
 import ru.beeline.staging.dto.pipelinerun.PipelineRunDecisionsRequest;
 import ru.beeline.staging.dto.pipelinerun.PipelineRunDecisionsResponse;
+import ru.beeline.staging.dto.pipelinerun.UseCaseMappingRequest;
+import ru.beeline.staging.dto.pipelinerun.UseCaseMappingResponse;
 import ru.beeline.staging.dto.usecase.ImportDecision;
 import ru.beeline.staging.exception.PipelineRunBadRequestException;
 import ru.beeline.staging.exception.PipelineRunConflictException;
 import ru.beeline.staging.exception.PipelineRunNotFoundException;
 import ru.beeline.staging.exception.PipelineRunUnresolvedPartsException;
 import ru.beeline.staging.pipeline.manual.ManualOperations;
+import ru.beeline.staging.pipeline.manual.UseCaseManualOperations;
+import ru.beeline.staging.pipeline.manual.UseCaseMappingService;
 import ru.beeline.staging.repository.ImportDecisionRepository;
 import ru.beeline.staging.repository.PipelineRunRepository;
 
@@ -42,12 +46,34 @@ public class PipelineHitlService {
     private static final String DECLINED_STATUS = "completed_without_publish";
     private static final String DEFAULT_CANCEL_REASON = "Отменено пользователем";
     private static final Set<String> REVIEW_STATUSES = Set.of("awaiting_review", REVIEWING_STATUS);
+    private static final Set<String> OPERATION_DECISIONS = Set.of(UseCaseMappingRequest.MAP_EXISTING,
+            UseCaseMappingRequest.PLANNED, UseCaseMappingRequest.EXISTS_UNSPECIFIED, UseCaseMappingRequest.DEVELOP,
+            UseCaseMappingRequest.NOT_A_CALL);
 
     private final PipelineRunRepository pipelineRunRepository;
     private final ImportDecisionRepository importDecisionRepository;
     private final PipelineExecutionService pipelineExecutionService;
     private final MeterRegistry meterRegistry;
     private final ManualOperations manualOperations;
+    private final UseCaseMappingService useCaseMappingService;
+
+    public UseCaseMappingResponse mapUseCase(Long runId, UseCaseMappingRequest request) {
+        PipelineRun run = requireRun(runId);
+        if (!UseCaseManualOperations.ARTIFACT_TYPE.equals(run.getArtifactType())) {
+            throw new PipelineRunBadRequestException("Сопоставления поддерживаются только для usecase: artifactType="
+                    + run.getArtifactType());
+        }
+        requireReviewStatus(run, "принимать решения");
+        validateMapping(request);
+
+        useCaseMappingService.apply(run, request);
+        if (pipelineRunRepository.markReviewing(runId) == 0) {
+            throw conflict(runId, run, "нельзя принимать решения");
+        }
+        log.info("Accepted usecase mapping for run {}: type={}", runId, request.getType());
+        return new UseCaseMappingResponse(runId, REVIEWING_STATUS,
+                manualOperations.pauseContext(run.getArtifactType(), runId));
+    }
 
     public CancelPipelineRunResponse cancel(Long runId, String reason) {
         PipelineRun run = requireRun(runId);
@@ -117,10 +143,12 @@ public class PipelineHitlService {
         PipelineRun run = requireRun(runId);
         requireReviewStatus(run, "применить");
 
-        List<String> unresolved = unresolvedParts(run);
-        if (!unresolved.isEmpty()) {
-            throw new PipelineRunUnresolvedPartsException(
-                    "Есть несмаппированные части без решений: runId=" + runId, unresolved);
+        if (manualOperations.resolutionRequiredForApply(run.getArtifactType())) {
+            List<String> unresolved = unresolvedParts(run);
+            if (!unresolved.isEmpty()) {
+                throw new PipelineRunUnresolvedPartsException(
+                        "Есть несмаппированные части без решений: runId=" + runId, unresolved);
+            }
         }
         if (pipelineRunRepository.markApplying(runId) == 0) {
             throw conflict(runId, run, "нельзя применить");
@@ -169,6 +197,37 @@ public class PipelineHitlService {
             throw new PipelineRunBadRequestException("Недопустимый тип решения " + decision.getType()
                     + ": допустимы map_existing, planned");
         }
+    }
+
+    private void validateMapping(UseCaseMappingRequest request) {
+        String type = request == null ? null : request.getType();
+        if (UseCaseMappingRequest.PRODUCT.equals(type)) {
+            if (isBlank(request.getParticipant()) || isBlank(request.getProductAlias())) {
+                throw new PipelineRunBadRequestException("Для product требуются participant и productAlias");
+            }
+            return;
+        }
+        if (type == null || !OPERATION_DECISIONS.contains(type)) {
+            throw new PipelineRunBadRequestException("Недопустимый тип решения " + type
+                    + ": допустимы map_existing, planned, product, exists_unspecified, develop, not_a_call");
+        }
+        if (isBlank(request.getOperationId())) {
+            throw new PipelineRunBadRequestException(
+                    "Поле operationId обязательно для map_existing, planned, exists_unspecified, develop и not_a_call");
+        }
+        if (UseCaseMappingRequest.DEVELOP.equals(type) && (isBlank(request.getProductAlias())
+                || isBlank(request.getRequirements()))) {
+            throw new PipelineRunBadRequestException("Для develop требуются productAlias и requirements");
+        }
+        UseCaseMappingRequest.ConnectionOperation connection = request.getConnectionOperation();
+        if (UseCaseMappingRequest.MAP_EXISTING.equals(type) && (connection == null || connection.getId() == null)) {
+            throw new PipelineRunBadRequestException(
+                    "Для map_existing требуется connectionOperation.id — id выбранной операции fdm-products");
+        }
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private void requireDistinctParts(List<PipelineRunDecisionsRequest.Decision> decisions) {

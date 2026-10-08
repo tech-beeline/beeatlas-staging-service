@@ -9,9 +9,12 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import ru.beeline.staging.client.ProductServiceClient;
+import ru.beeline.staging.dto.e2e.E2ePlantUmlPauseContext;
 import ru.beeline.staging.dto.notice.ArtifactNotice;
 import ru.beeline.staging.dto.notice.TransformResult;
+import ru.beeline.staging.dto.usecase.UseCaseDraft;
 import ru.beeline.staging.e2e.CmdbAliasLookup;
+import ru.beeline.staging.e2e.OperationCall;
 import ru.beeline.staging.e2e.ParseOutcome;
 import ru.beeline.staging.e2e.ParsedDiagram;
 import ru.beeline.staging.e2e.PlantUmlDiagramParser;
@@ -45,13 +48,11 @@ public class UseCaseTransformer implements ArtifactTransformer {
     public static final String UNKNOWN_REQUEST = "usecase.transform.unknown_request";
     public static final String RECEIVER_NOT_IN_CMDB = "usecase.transform.receiver_not_in_cmdb";
 
-    private static final Pattern REST_CALL = Pattern.compile(
-            "(?i)\\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\\s+(\\S+)");
     private static final Pattern FRAGMENT_START = Pattern.compile(
             "^(alt|else|loop|opt|par|group|critical|break)\\b.*");
-    private static final String UNKNOWN_TYPE = "UNKNOWN";
+    private static final String UNKNOWN_TYPE = OperationCall.UNKNOWN_TYPE;
     private static final String DEFAULT_PROTOCOL = "UNKNOWN";
-    private static final int MAX_PATH_LENGTH = 255;
+    private static final String SOURCE_AUTO = "auto";
 
     private final PlantUmlDiagramParser parser;
     private final CmdbAliasLookup       cmdbAliasLookup;
@@ -98,19 +99,95 @@ public class UseCaseTransformer implements ArtifactTransformer {
         }
 
         build(snapshot, calls, matchByKey, notices);
-        log.info("stage=transformer, module={}, uid={}, branch={}, steps={}, matched={}",
+        UseCaseDraft draft = draft(snapshot, branch, diagram, resolved, calls, matchByKey);
+        log.info("stage=transformer, module={}, uid={}, branch={}, steps={}, matched={}, draftOperations={}",
                 MODULE_CODE, artifactUid, branch, snapshot.getSteps().size(),
                 snapshot.getEntities().getOperations().stream()
-                        .filter(o -> o.getConnectionOperationId() != null).count());
-        return TransformResult.of(snapshot, notices);
+                        .filter(o -> o.getConnectionOperationId() != null).count(),
+                draft.operations().size());
+        return TransformResult.of(snapshot, notices, draft);
+    }
+
+    private UseCaseDraft draft(UseCaseSnapshot snapshot, String branch, ParsedDiagram diagram,
+                               Map<String, CmdbAliasLookup.ResolvedParticipant> resolved, List<Call> calls,
+                               Map<String, MatchedArchOperation> matchByKey) {
+        UseCaseSnapshot.Header header = snapshot.getUsecase();
+        List<UseCaseDraft.Participant> participants = new ArrayList<>();
+        for (ParsedDiagram.Participant participant : diagram.participants()) {
+            CmdbAliasLookup.ResolvedParticipant product = resolved.get(participant.alias());
+            participants.add(new UseCaseDraft.Participant(participant.alias(), participant.name(), product != null,
+                    product == null ? null : productCodeOf(product), product == null ? null : product.name()));
+        }
+
+        Map<String, String> reasonByPart = new HashMap<>();
+        snapshot.getSteps().forEach(step -> {
+            if (step.getReason() != null) {
+                reasonByPart.put(step.getPartId(), step.getReason());
+            }
+        });
+
+        Map<String, UseCaseDraft.Operation> operations = new LinkedHashMap<>();
+        Map<String, String> activeOperationByAlias = new HashMap<>();
+        List<UseCaseDraft.Step> steps = new ArrayList<>();
+        for (Call call : calls) {
+            String key = call.message().toAlias() + "|" + call.method() + "|" + call.path();
+            UseCaseDraft.Operation operation = operations.get(key);
+            if (operation == null) {
+                operation = draftOperation(String.format("O-%02d", operations.size() + 1), call, matchByKey,
+                        reasonByPart.get(call.partId()));
+                operations.put(key, operation);
+            }
+            operation.partIds().add(call.partId());
+            steps.add(new UseCaseDraft.Step(call.partId(), call.seq(), call.scenarioType(), call.stepType(),
+                    call.message().label(), call.message().fromAlias(), call.message().toAlias(),
+                    operation.operationId(), null, activeOperationByAlias.get(call.message().fromAlias())));
+            activeOperationByAlias.put(call.message().toAlias(), operation.operationId());
+        }
+
+        return new UseCaseDraft(new UseCaseDraft.Header(header.getCode(), header.getName(), header.getBiStepCode(),
+                header.getProjectCode(), branch), participants, new ArrayList<>(operations.values()), steps);
+    }
+
+    private UseCaseDraft.Operation draftOperation(String operationId, Call call,
+                                                  Map<String, MatchedArchOperation> matchByKey, String reason) {
+        String productCode = call.productCode();
+        MatchedArchOperation match = productCode == null ? null
+                : matchByKey.get(matchKey(productCode, call.path(), call.method()));
+        boolean matched = isMatched(match);
+        String interfaceCode = productCode == null ? null
+                : PlantUmlE2eDecomposer.interfaceCode(call.method(), call.path());
+        String extUid = productCode == null ? null
+                : PlantUmlE2eDecomposer.operationUid(productCode, interfaceCode, call.method(), call.path());
+        return new UseCaseDraft.Operation(operationId, call.message().toAlias(), call.method(), call.path(),
+                UNKNOWN_TYPE.equals(call.method()), productCode, interfaceCode, extUid,
+                matched ? matchOf(match) : E2ePlantUmlPauseContext.Match.of(E2ePlantUmlPauseContext.NOT_FOUND),
+                matched ? null : reason, new ArrayList<>(), null);
+    }
+
+    private static E2ePlantUmlPauseContext.Match matchOf(MatchedArchOperation match) {
+        return new E2ePlantUmlPauseContext.Match(E2ePlantUmlPauseContext.MATCHED, match.getId(),
+                match.getName(), match.getType(),
+                match.getInterfaceObj() != null ? match.getInterfaceObj().getCode() : null,
+                match.getInterfaceObj() != null ? match.getInterfaceObj().getName() : null,
+                match.getContainer() != null ? match.getContainer().getCode() : null,
+                match.getContainer() != null ? match.getContainer().getName() : null,
+                match.getProduct() != null ? match.getProduct().getAlias() : null,
+                match.getProduct() != null ? match.getProduct().getName() : null);
+    }
+
+    private static boolean isMatched(MatchedArchOperation match) {
+        return match != null && match.getInterfaceObj() != null && match.getInterfaceObj().getCode() != null;
+    }
+
+    private static String productCodeOf(CmdbAliasLookup.ResolvedParticipant participant) {
+        return participant.productAlias() != null ? participant.productAlias() : participant.alias();
     }
 
     private record Call(ParsedDiagram.Message message, String partId, int seq, String scenarioType, String stepType,
                         String method, String path, CmdbAliasLookup.ResolvedParticipant receiver) {
 
         String productCode() {
-            return receiver == null ? null
-                    : (receiver.productAlias() != null ? receiver.productAlias() : receiver.alias());
+            return receiver == null ? null : productCodeOf(receiver);
         }
     }
 
@@ -124,11 +201,10 @@ public class UseCaseTransformer implements ArtifactTransformer {
             seq++;
             String partId = String.format("P-%02d", seq);
             String fragment = fragmentAt(fragmentByLine, message.line());
-            Matcher matcher = REST_CALL.matcher(message.label());
-            boolean parsed = matcher.find();
-            String method = parsed ? matcher.group(1).toUpperCase(Locale.ROOT) : UNKNOWN_TYPE;
-            String path = parsed ? matcher.group(2) : truncate(message.label());
-            if (!parsed) {
+            OperationCall operationCall = OperationCall.parse(message.label());
+            String method = operationCall.type();
+            String path = operationCall.name();
+            if (operationCall.unknown()) {
                 notices.add(notice(UNKNOWN_REQUEST, "info", Map.of("partId", partId,
                         "line", message.line(), "path", path)));
             }
@@ -194,8 +270,7 @@ public class UseCaseTransformer implements ArtifactTransformer {
             }
 
             MatchedArchOperation match = matchByKey.get(matchKey(call.productCode(), call.path(), call.method()));
-            boolean matched = match != null && match.getInterfaceObj() != null
-                    && match.getInterfaceObj().getCode() != null;
+            boolean matched = isMatched(match);
 
             String productUid = call.productCode();
             String containerUid = productUid;
@@ -224,7 +299,8 @@ public class UseCaseTransformer implements ArtifactTransformer {
             step.setOperationName(call.path());
             if (!matched) {
                 step.setReason(UNKNOWN_TYPE.equals(call.method())
-                        ? "В сообщении нет REST-вызова (ожидается METHOD /путь) — архитектурная операция не определена"
+                        ? "В сообщении не распознан вызов (ожидается METHOD /путь, SOAP операция или gRPC метод)"
+                                + " — архитектурная операция не определена"
                         : "Операция " + call.method() + " " + call.path() + " не найдена в архитектуре продукта "
                                 + call.productCode());
             }
@@ -341,6 +417,7 @@ public class UseCaseTransformer implements ArtifactTransformer {
             attributes.put("productAlias", match.getProduct().getAlias());
             attributes.put("productName", match.getProduct().getName());
         }
+        attributes.put("source", SOURCE_AUTO);
         return attributes;
     }
 
@@ -393,11 +470,6 @@ public class UseCaseTransformer implements ArtifactTransformer {
                 productCode == null ? "" : productCode.toLowerCase(Locale.ROOT),
                 methodName == null ? "" : methodName.toLowerCase(Locale.ROOT),
                 methodType == null ? "" : methodType.toUpperCase(Locale.ROOT));
-    }
-
-    private static String truncate(String value) {
-        String trimmed = value == null ? "" : value.trim();
-        return trimmed.length() <= MAX_PATH_LENGTH ? trimmed : trimmed.substring(0, MAX_PATH_LENGTH);
     }
 
     private static String blankToNull(String value) {
