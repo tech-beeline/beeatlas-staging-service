@@ -14,8 +14,4 @@ public enum E2ePublishSource {
     public static E2ePublishSource forArtifactType(String artifactType) {
         return E2E_PLANTUML_ARTIFACT_TYPE.equals(artifactType) ? PLANTUML : SPARX;
     }
-
-    public boolean syncsCxBiStepRelations() {
-        return this == PLANTUML;
-    }
 }

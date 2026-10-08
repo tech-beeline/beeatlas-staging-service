@@ -4,11 +4,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import ru.beeline.staging.client.E2eProductsClient;
 import ru.beeline.staging.dto.notice.ArtifactNotice;
 import ru.beeline.staging.product.dto.e2e.E2eV2PublishRequest;
 import ru.beeline.staging.service.ArtifactNoticeService;
+
+import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -18,7 +22,6 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class E2eProductsPublisherTest {
@@ -38,7 +41,6 @@ class E2eProductsPublisherTest {
     private ActualE2eScenarioRepository actualE2eScenarioRepository;
     private E2eV2PublishRequestMapper mapper;
     private E2eProductsClient e2eProductsClient;
-    private CxBiStepRelationsPublisher cxBiStepRelationsPublisher;
     private ArtifactNoticeService artifactNoticeService;
     private E2eProductsPublisher publisher;
 
@@ -47,11 +49,10 @@ class E2eProductsPublisherTest {
         actualE2eScenarioRepository = mock(ActualE2eScenarioRepository.class);
         mapper = mock(E2eV2PublishRequestMapper.class);
         e2eProductsClient = mock(E2eProductsClient.class);
-        cxBiStepRelationsPublisher = mock(CxBiStepRelationsPublisher.class);
         artifactNoticeService = mock(ArtifactNoticeService.class);
         when(mapper.map(any())).thenReturn(new E2eV2PublishRequest());
         publisher = new E2eProductsPublisher(actualE2eScenarioRepository, mapper, e2eProductsClient,
-                cxBiStepRelationsPublisher, artifactNoticeService, new ObjectMapper());
+                artifactNoticeService, new ObjectMapper());
     }
 
     @Test
@@ -75,36 +76,24 @@ class E2eProductsPublisherTest {
         verify(e2eProductsClient).upsertE2e(any(), eq(REF_ID), eq(RUN_ID), eq("SPARX"));
     }
 
-    @Test
-    @DisplayName("e2e-sequence (Sparx) не синхронизирует связи шага BI с CX даже при сопоставленных корневых вызовах")
-    void doesNotSyncCxRelationsForSparx() {
-        when(actualE2eScenarioRepository.fetchActualScenarioRaw(UID, "e2e-sequence")).thenReturn(MAPPED_SCENARIO_JSON);
+    @ParameterizedTest
+    @CsvSource({"e2e-plantuml, PLANTUML", "e2e-sequence, SPARX"})
+    @DisplayName("Сценарий с шагом BI и сопоставленными вызовами публикуется только в fdm-products, без замечаний")
+    void publishesOnlyToFdmProducts(String artifactType, String source) {
+        when(actualE2eScenarioRepository.fetchActualScenarioRaw(UID, artifactType)).thenReturn(MAPPED_SCENARIO_JSON);
 
-        publisher.publish(UID, "e2e-sequence", REF_ID, RUN_ID);
+        publisher.publish(UID, artifactType, REF_ID, RUN_ID);
 
-        verify(e2eProductsClient).upsertE2e(any(), eq(REF_ID), eq(RUN_ID), eq("SPARX"));
-        verifyNoInteractions(cxBiStepRelationsPublisher);
+        verify(e2eProductsClient).upsertE2e(any(), eq(REF_ID), eq(RUN_ID), eq(source));
         verify(artifactNoticeService, never()).saveNoticeInNewTransaction(anyLong(), any());
     }
 
     @Test
-    @DisplayName("e2e-plantuml синхронизирует связи шага BI с CX после публикации в fdm-products")
-    void syncsCxRelationsForPlantUml() {
-        when(actualE2eScenarioRepository.fetchActualScenarioRaw(UID, "e2e-plantuml")).thenReturn(MAPPED_SCENARIO_JSON);
-
-        publisher.publish(UID, "e2e-plantuml", REF_ID, RUN_ID);
-
-        ArgumentCaptor<com.fasterxml.jackson.databind.JsonNode> root =
-                ArgumentCaptor.forClass(com.fasterxml.jackson.databind.JsonNode.class);
-        verify(cxBiStepRelationsPublisher).publish(root.capture(), eq(UID), eq(REF_ID), eq(RUN_ID));
-        assertThat(root.getValue().path("e2e").path("bi_step_code").asText()).isEqualTo("BI-12");
-    }
-
-    @Test
-    @DisplayName("Синхронизация связей с CX — только у источника PLANTUML")
-    void onlyPlantUmlSourceSyncsCxRelations() {
-        assertThat(E2ePublishSource.forArtifactType("e2e-plantuml").syncsCxBiStepRelations()).isTrue();
-        assertThat(E2ePublishSource.forArtifactType("e2e-sequence").syncsCxBiStepRelations()).isFalse();
+    @DisplayName("Связи шага BI в cx-backend не обновляются: CJ показывает реализации из e2e и use-case")
+    void doesNotDependOnCxBackend() {
+        assertThat(Arrays.stream(E2eProductsPublisher.class.getDeclaredFields())
+                .map(field -> field.getType().getSimpleName()))
+                .noneMatch(type -> type.startsWith("Cx"));
     }
 
     @Test

@@ -28,7 +28,6 @@ public class E2eProductsPublisher {
     private final ActualE2eScenarioRepository actualE2eScenarioRepository;
     private final E2eV2PublishRequestMapper e2ePublishRequestMapper;
     private final E2eProductsClient e2eProductsClient;
-    private final CxBiStepRelationsPublisher cxBiStepRelationsPublisher;
     private final ArtifactNoticeService artifactNoticeService;
     private final ObjectMapper objectMapper;
 
@@ -61,13 +60,6 @@ public class E2eProductsPublisher {
         } catch (RuntimeException e) {
             recordPublishFailure(artifactUid, rawDataRefId, pipelineRunId, e);
             throw e;
-        }
-
-        if (source.syncsCxBiStepRelations()) {
-            cxBiStepRelationsPublisher.publish(root, artifactUid, rawDataRefId, pipelineRunId);
-        } else {
-            log.info("Синхронизация связей шага BI с cx-backend пропущена для uid={}, artifactType={}: "
-                    + "источник {} не ведёт эти связи", artifactUid, artifactType, source);
         }
     }
 
