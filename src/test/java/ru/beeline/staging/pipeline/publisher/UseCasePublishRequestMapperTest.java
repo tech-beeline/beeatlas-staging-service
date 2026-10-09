@@ -153,20 +153,42 @@ class UseCasePublishRequestMapperTest {
     }
 
     @Test
-    @DisplayName("not_a_call — шаг остаётся, не плановая, без продукта и привязки")
+    @DisplayName("not_a_call к участнику из CMDB — шаг остаётся с продуктом участника, без интерфейса, не плановая")
     void mapsANonCall() {
         ProjectUseCaseUpsertRequest request = map(withStep(new StepRow(891L, "P-02", "POST /api/v1/refunds", 2,
                 "main", "not_a_call", "action", "{}", 4570L, "/api/v1/refunds", "POST", null, null, "8d0e77b1",
                 "BC-2", "BC-2", "POST /api/v1/refunds", "Payments"), 1));
         ProjectUseCaseUpsertRequest.ReqOperation refunds = operation(request, "O-02");
 
-        assertThat(refunds.product()).isNull();
-        assertThat(refunds.productPlanned()).isEqualTo("pay");
+        assertThat(refunds.product()).isEqualTo("BC-2");
+        assertThat(refunds.productPlanned()).isNull();
         assertThat(refunds.interfaceCode()).isNull();
         assertThat(refunds.isPlanned()).isFalse();
         assertThat(refunds.connectionOperationId()).isNull();
         assertThat(request.useCaseCall()).extracting(ProjectUseCaseUpsertRequest.Call::relatedOperationGuid)
                 .contains("O-02");
+    }
+
+    @Test
+    @DisplayName("not_a_call к участнику вне CMDB — productPlanned = алиас участника, не плановая")
+    void mapsANonCallToAnUnresolvedParticipant() {
+        ProjectUseCaseUpsertRequest.ReqOperation notify = operation(withCrmStep("not_a_call", "{}"), "O-03");
+
+        assertThat(notify.product()).isNull();
+        assertThat(notify.productPlanned()).isEqualTo("crm");
+        assertThat(notify.interfaceCode()).isNull();
+        assertThat(notify.isPlanned()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Участник из CMDB без версии операции — productPlanned = продукт участника, а не алиас PlantUML")
+    void takesThePlannedProductFromTheResolvedParticipant() {
+        ProjectUseCaseUpsertRequest.ReqOperation refunds = operation(withStep(new StepRow(891L, "P-02",
+                "POST /api/v1/refunds", 2, "main", null, "action", "{}", null, null, null, null, null, null, null,
+                null, null, null), 1), "O-02");
+
+        assertThat(refunds.product()).isNull();
+        assertThat(refunds.productPlanned()).isEqualTo("BC-2");
     }
 
     @Test
