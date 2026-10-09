@@ -71,7 +71,7 @@ public class UseCasePublishRequestMapper {
                 .orElse(null);
         String callStatus = step == null ? null : step.callStatus();
         boolean notACall = CALL_STATUS_NOT_A_CALL.equals(callStatus);
-        String product = notACall || step == null || step.calleeOperationVersionId() == null
+        String product = step == null || step.calleeOperationVersionId() == null
                 ? null : blankToNull(step.productAlias());
         boolean linked = CALL_STATUS_CONFIRMED.equals(callStatus) || CALL_STATUS_ARCHITECT_SPECIFIED.equals(callStatus);
         boolean planned = CALL_STATUS_PLANNED.equals(callStatus) || (product == null && !notACall
@@ -83,7 +83,7 @@ public class UseCasePublishRequestMapper {
                 operation.operationId(),
                 product,
                 product == null ? plannedProductOf(operation.toAlias(), participants) : null,
-                product == null ? null : step.interfaceCode(),
+                product == null || notACall ? null : step.interfaceCode(),
                 nameOf(operation, step),
                 Objects.requireNonNullElse(blankToNull(operation.type()), UNKNOWN_TYPE),
                 null, null, requirements,
@@ -101,11 +101,9 @@ public class UseCasePublishRequestMapper {
     }
 
     private static String plannedProductOf(String alias, Map<String, UseCaseDraft.Participant> participants) {
-        if (blankToNull(alias) != null) {
-            return alias;
-        }
         UseCaseDraft.Participant participant = participants.get(alias);
-        return participant == null ? null : blankToNull(participant.name());
+        String productAlias = participant == null ? null : blankToNull(participant.productAlias());
+        return productAlias != null ? productAlias : blankToNull(alias);
     }
 
     private JsonNode readJson(String json) {
