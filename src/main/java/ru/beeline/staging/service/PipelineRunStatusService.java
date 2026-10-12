@@ -161,6 +161,7 @@ public class PipelineRunStatusService {
     private static ResponseEntity<Object> notFound(Long runId) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", "Pipeline run not found");
+        body.put("errorMessage", "Pipeline run not found");
         body.put("runId", runId);
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(body);
     }

@@ -62,7 +62,7 @@ public class ArtifactSearchController {
         }
         if (artifactTypeId != null && !sourceArtefactTypeRepository.existsById(artifactTypeId.longValue())) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("error", "Artifact type not found", "artifactTypeId", artifactTypeId));
+                    .body(Map.of("error", "Artifact type not found", "errorMessage", "Artifact type not found", "artifactTypeId", artifactTypeId));
         }
 
         ArtifactSearchPage page = sourceArtefactSearchRepository.search(
@@ -92,12 +92,12 @@ public class ArtifactSearchController {
 
         if (!sourceArtefactSearchRepository.dataTypeExists(artifactType)) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("error", "Data type not found", "artifactType", artifactType));
+                    .body(Map.of("error", "Data type not found", "errorMessage", "Data type not found", "artifactType", artifactType));
         }
 
         return sourceArtefactSearchRepository.findByTypeAndUid(artifactType, artifactUid)
                 .<ResponseEntity<?>>map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
-                        .body(Map.of("error", "Artifact not found", "artifactType", artifactType, "artifactUid", artifactUid)));
+                        .body(Map.of("error", "Artifact not found", "errorMessage", "Artifact not found", "artifactType", artifactType, "artifactUid", artifactUid)));
     }
 }

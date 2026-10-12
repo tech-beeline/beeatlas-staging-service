@@ -5,6 +5,7 @@
 package ru.beeline.staging.controller;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import ru.beeline.staging.domain.Configuration;
@@ -12,6 +13,7 @@ import ru.beeline.staging.repository.ConfigurationRepository;
 import ru.beeline.staging.service.PipelineService;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/configurations")
@@ -38,10 +40,11 @@ public class ConfigurationController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<Configuration> getById(@PathVariable Long id) {
+    public ResponseEntity<?> getById(@PathVariable Long id) {
         return configurationRepository.findById(id)
-                .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+                .<ResponseEntity<?>>map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
+                        .body(Map.of("error", "Configuration not found", "errorMessage", "Configuration not found", "id", id)));
     }
 
     @PostMapping("/{id}/run")

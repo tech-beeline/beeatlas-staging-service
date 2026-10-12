@@ -56,12 +56,12 @@ public class SearchController {
         Optional<PipelineRun> run = pipelineRunRepository.findById(runId);
         if (run.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("error", "Pipeline run not found", "runId", runId));
+                    .body(Map.of("error", "Pipeline run not found", "errorMessage", "Pipeline run not found", "runId", runId));
         }
         Long rawDataRefId = run.get().getRawDataRefId();
         if (rawDataRefId == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("error", "Pipeline run has no raw data reference", "runId", runId));
+                    .body(Map.of("error", "Pipeline run has no raw data reference", "errorMessage", "Pipeline run has no raw data reference", "runId", runId));
         }
 
         NoticeSearchPage page = noticeSearchRepository.search(

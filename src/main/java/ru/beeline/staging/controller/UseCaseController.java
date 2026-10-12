@@ -42,6 +42,6 @@ public class UseCaseController {
     public ResponseEntity<Map<String, Object>> handleFailure(RuntimeException e) {
         log.error("UseCase reconcile failed", e);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(Map.of("error", String.valueOf(e.getMessage())));
+                .body(Map.of("error", String.valueOf(e.getMessage()), "errorMessage", String.valueOf(e.getMessage())));
     }
 }

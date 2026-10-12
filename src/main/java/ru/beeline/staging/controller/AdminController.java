@@ -66,7 +66,7 @@ public class AdminController {
         PipelineRun run = pipelineRunRepository.findById(runId).orElse(null);
         if (run == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("error", "Pipeline run not found", "runId", runId));
+                    .body(Map.of("error", "Pipeline run not found", "errorMessage", "Pipeline run not found", "runId", runId));
         }
         if (!"failed".equals(run.getStatus())) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(

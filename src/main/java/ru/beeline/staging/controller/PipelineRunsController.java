@@ -63,7 +63,7 @@ public class PipelineRunsController {
         return pipelineRunDetailsRepository.findById(runId)
                 .<ResponseEntity<?>>map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
-                        .body(Map.of("error", "Pipeline run not found", "runId", runId)));
+                        .body(Map.of("error", "Pipeline run not found", "errorMessage", "Pipeline run not found", "runId", runId)));
     }
 
     @GetMapping(value = "/{runId}/status", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -79,7 +79,7 @@ public class PipelineRunsController {
         Optional<ScanRunDetails> details = scanRunRepository.findScanDetails(scanId);
         return details.<ResponseEntity<?>>map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND)
-                        .body(Map.of("error", "Pipeline run not found", "scanId", scanId)));
+                        .body(Map.of("error", "Pipeline run not found", "errorMessage", "Pipeline run not found", "scanId", scanId)));
     }
 
     @GetMapping("/{parentId}/child")
@@ -94,7 +94,7 @@ public class PipelineRunsController {
         Optional<PipelineRun> parent = pipelineRunRepository.findById(parentId);
         if (parent.isEmpty()) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("error", "Pipeline run not found", "parentId", parentId));
+                    .body(Map.of("error", "Pipeline run not found", "errorMessage", "Pipeline run not found", "parentId", parentId));
         }
         if (parent.get().getParentRunId() != null) {
             return ResponseEntity.badRequest()
@@ -249,7 +249,7 @@ public class PipelineRunsController {
 
         if (!pipelineRunTextSearchService.runsExist(artifactType, artifactUid)) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
-                    "error", "Pipeline runs not found",
+                    "error", "Pipeline runs not found", "errorMessage", "Pipeline runs not found",
                     "artifactType", artifactType,
                     "artifactUid", artifactUid));
         }
@@ -262,7 +262,7 @@ public class PipelineRunsController {
         } catch (RawContentDecompressionException e) {
             log.error("Failed to decompress raw content: rawDataRefId={}", e.getRawDataRefId(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(Map.of("error", "Failed to decompress raw content", "rawDataRefId", e.getRawDataRefId()));
+                    .body(Map.of("error", "Failed to decompress raw content", "errorMessage", "Failed to decompress raw content", "rawDataRefId", e.getRawDataRefId()));
         }
     }
 
