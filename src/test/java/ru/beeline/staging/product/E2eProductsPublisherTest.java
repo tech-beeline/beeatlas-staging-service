@@ -97,6 +97,58 @@ class E2eProductsPublisherTest {
     }
 
     @Test
+    @DisplayName("structurizr-sequence: каждый сценарий ref уходит в POST /api/v2/e2e с source=STRUCTURIZR и владельцем")
+    void publishesEveryStructurizrScenarioWithOwner() {
+        E2eProductsPublisher realMapperPublisher = new E2eProductsPublisher(actualE2eScenarioRepository,
+                new E2eV2PublishRequestMapper(), e2eProductsClient, artifactNoticeService, new ObjectMapper());
+        when(actualE2eScenarioRepository.fetchActualScenariosByViewRaw("CHECKOUT", "structurizr-sequence"))
+                .thenReturn(java.util.List.of(
+                        "{\"e2e\":{\"uid\":\"checkout\",\"name\":\"Оформление\"},\"operation_relations\":[]}",
+                        "{\"e2e\":{\"uid\":\"pay-only\",\"name\":\"pay-only\"},\"operation_relations\":[]}"));
+
+        realMapperPublisher.publish("CHECKOUT", "structurizr-sequence", REF_ID, RUN_ID);
+
+        ArgumentCaptor<E2eV2PublishRequest> requests = ArgumentCaptor.forClass(E2eV2PublishRequest.class);
+        verify(e2eProductsClient, org.mockito.Mockito.times(2))
+                .upsertE2e(requests.capture(), eq(REF_ID), eq(RUN_ID), eq("STRUCTURIZR"));
+        assertThat(requests.getAllValues()).extracting(r -> r.getE2e().getUid()).containsExactly("checkout", "pay-only");
+        assertThat(requests.getAllValues()).extracting(r -> r.getE2e().getProductAlias())
+                .containsOnly("CHECKOUT");
+        verify(actualE2eScenarioRepository, never()).fetchActualScenarioRaw(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("Неизвестный владелец: 404 fdm-products роняет publisher и фиксируется замечанием")
+    void failsPublisherOnUnknownOwner() {
+        when(actualE2eScenarioRepository.fetchActualScenariosByViewRaw("CHECKOUT", "structurizr-sequence"))
+                .thenReturn(java.util.List.of("{\"e2e\":{\"uid\":\"checkout\"},\"operation_relations\":[]}"));
+        when(e2eProductsClient.upsertE2e(any(), anyLong(), anyLong(), anyString()))
+                .thenThrow(new IllegalStateException("fdm-products rejected e2e publish request: status=404"));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> publisher.publish("CHECKOUT", "structurizr-sequence", REF_ID, RUN_ID))
+                .isInstanceOf(IllegalStateException.class);
+        ArgumentCaptor<ArtifactNotice> notice = ArgumentCaptor.forClass(ArtifactNotice.class);
+        verify(artifactNoticeService).saveNoticeInNewTransaction(eq(REF_ID), notice.capture());
+        assertThat(notice.getValue().code()).isEqualTo("publish.failed");
+    }
+
+    @Test
+    @DisplayName("e2e-plantuml по-прежнему публикует один сценарий и не передаёт владельца")
+    void plantUmlStillPublishesSingleScenarioWithoutOwner() throws Exception {
+        E2eProductsPublisher realMapperPublisher = new E2eProductsPublisher(actualE2eScenarioRepository,
+                new E2eV2PublishRequestMapper(), e2eProductsClient, artifactNoticeService, new ObjectMapper());
+        when(actualE2eScenarioRepository.fetchActualScenarioRaw(UID, "e2e-plantuml")).thenReturn(SCENARIO_JSON);
+
+        realMapperPublisher.publish(UID, "e2e-plantuml", REF_ID, RUN_ID);
+
+        ArgumentCaptor<E2eV2PublishRequest> request = ArgumentCaptor.forClass(E2eV2PublishRequest.class);
+        verify(e2eProductsClient).upsertE2e(request.capture(), eq(REF_ID), eq(RUN_ID), eq("PLANTUML"));
+        assertThat(new ObjectMapper().writeValueAsString(request.getValue())).doesNotContain("productAlias");
+        verify(actualE2eScenarioRepository, never()).fetchActualScenariosByViewRaw(anyString(), anyString());
+    }
+
+    @Test
     @DisplayName("Отсутствие актуального состояния фиксируется замечанием publish.skipped, а не тихим выходом")
     void recordsNoticeWhenNothingToPublish() {
         when(actualE2eScenarioRepository.fetchActualScenarioRaw(anyString(), anyString())).thenReturn(null);

@@ -12,6 +12,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import ru.beeline.staging.dto.notice.TransformResult;
 
+/**
+ * SFDM-4236: строит по E2ESequenceSnapshot на каждую dynamic view целевой системы. Контекст паузы —
+ * alias, docId и методы каждой диаграммы с connectionOperationId или null.
+ */
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -26,20 +30,20 @@ public class StructurizrSequenceTransformer implements ArtifactTransformer {
     public String moduleCode() { return MODULE_CODE; }
 
     @Override
-    public String description() { return "Maps a Structurizr workspace export (product/container/tc/interface/operation/dynamicView) onto the canonical model"; }
+    public String description() {
+        return "Maps every dynamic view of the target Structurizr software system onto an E2ESequenceSnapshot";
+    }
 
     @Override
     public TransformResult transform(String artifactUid, String rawContent, StageContext context) throws Exception {
         JsonNode root = objectMapper.readTree(rawContent);
-        StructurizrDynamicViewDecomposer.Result result = decomposer.decompose(root, artifactUid);
-        StructurizrSequenceSnapshot snapshot = result.snapshot();
+        JsonNode docId = context.payloadOrMissing().get("docId");
+        StructurizrDynamicViewDecomposer.Result result = decomposer.decompose(root, artifactUid,
+                docId != null && docId.isIntegralNumber() ? docId.asLong() : null);
 
-        log.info("Transformed structurizr-sequence uid={}: containers={}, techCapabilities={}, interfaces={}, operations={}, " +
-                        "sequences={}, sequenceRelations={}, operationRelations={}, notices={}",
-                artifactUid, snapshot.getContainers().size(), snapshot.getTechCapabilities().size(), snapshot.getInterfaces().size(),
-                snapshot.getOperations().size(), snapshot.getSequences().size(), snapshot.getSequenceRelations().size(),
-                snapshot.getOperationRelations().size(), result.notices().size());
-
-        return TransformResult.of(snapshot, result.notices());
+        StructurizrE2eSnapshot snapshot = result.snapshot();
+        log.info("stage=transformer, module={}, uid={}, scenarios={}, notices={}", MODULE_CODE, artifactUid,
+                snapshot != null ? snapshot.getScenarios().size() : 0, result.notices().size());
+        return TransformResult.of(snapshot, result.notices(), result.pauseContext());
     }
 }
