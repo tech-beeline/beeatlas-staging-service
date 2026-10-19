@@ -18,13 +18,10 @@ import ru.beeline.staging.pipeline.manual.ManualOperations;
 import ru.beeline.staging.pipeline.preadapter.MetricQueriesPreAdapter;
 import ru.beeline.staging.pipeline.publisher.E2ePublisher;
 import ru.beeline.staging.pipeline.publisher.MetricQueriesPublisher;
-import ru.beeline.staging.pipeline.publisher.NoopPublisher;
 import ru.beeline.staging.pipeline.publisher.UseCasePublisher;
 import ru.beeline.staging.pipeline.preadapter.SparxE2EPreAdapter;
-import ru.beeline.staging.pipeline.preadapter.StructurizrSequencePreAdapter;
 import ru.beeline.staging.pipeline.saver.E2ECanonicalSaver;
 import ru.beeline.staging.pipeline.saver.MetricQueriesSaver;
-import ru.beeline.staging.pipeline.saver.StructurizrSequenceCanonicalSaver;
 import ru.beeline.staging.pipeline.saver.UseCaseSaver;
 import ru.beeline.staging.pipeline.transformer.E2ESequenceTransformer;
 import ru.beeline.staging.pipeline.transformer.MetricQueriesTransformer;
@@ -71,12 +68,12 @@ public class PipelineDefinitions {
                                         "saver", E2ECanonicalSaver.MODULE_CODE,
                                         "publisher", E2ePublisher.MODULE_CODE),
                         "structurizr-sequence", Map.of(
-                                        "pre-adapter", StructurizrSequencePreAdapter.MODULE_CODE,
                                         "adapter", StructurizrSequenceAdapter.MODULE_CODE,
                                         "validator", StructurizrSequenceValidator.MODULE_CODE,
                                         "transformer", StructurizrSequenceTransformer.MODULE_CODE,
-                                        "saver", StructurizrSequenceCanonicalSaver.MODULE_CODE,
-                                        "publisher", NoopPublisher.MODULE_CODE),
+                                        "saver", E2ECanonicalSaver.MODULE_CODE,
+                                        "manual", MANUAL_MODULE_CODE,
+                                        "publisher", E2ePublisher.MODULE_CODE),
                         "metric-queries", Map.of(
                                         "pre-adapter", MetricQueriesPreAdapter.MODULE_CODE,
                                         "adapter", MetricQueriesAdapter.MODULE_CODE,

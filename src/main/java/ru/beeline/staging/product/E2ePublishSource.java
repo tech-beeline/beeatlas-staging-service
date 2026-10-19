@@ -7,11 +7,19 @@ package ru.beeline.staging.product;
 public enum E2ePublishSource {
 
     SPARX,
-    PLANTUML;
+    PLANTUML,
+    STRUCTURIZR;
 
     public static final String E2E_PLANTUML_ARTIFACT_TYPE = "e2e-plantuml";
+    public static final String STRUCTURIZR_SEQUENCE_ARTIFACT_TYPE = "structurizr-sequence";
 
     public static E2ePublishSource forArtifactType(String artifactType) {
-        return E2E_PLANTUML_ARTIFACT_TYPE.equals(artifactType) ? PLANTUML : SPARX;
+        if (E2E_PLANTUML_ARTIFACT_TYPE.equals(artifactType)) {
+            return PLANTUML;
+        }
+        if (STRUCTURIZR_SEQUENCE_ARTIFACT_TYPE.equals(artifactType)) {
+            return STRUCTURIZR;
+        }
+        return SPARX;
     }
 }

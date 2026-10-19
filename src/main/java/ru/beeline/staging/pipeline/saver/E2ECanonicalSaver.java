@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import ru.beeline.staging.domain.ArtifactBatch;
 import ru.beeline.staging.dto.notice.SaveResult;
 import ru.beeline.staging.pipeline.transformer.E2ESequenceSnapshot;
+import ru.beeline.staging.pipeline.transformer.StructurizrE2eSnapshot;
 import ru.beeline.staging.service.PipelineRunService;
 
 import java.util.Map;
@@ -22,6 +23,8 @@ import java.util.Optional;
 public class E2ECanonicalSaver implements ArtifactSaver {
 
     public static final String MODULE_CODE = "e2e-canonical-saver";
+
+    static final String STRUCTURIZR_SEQUENCE_TYPE = "structurizr-sequence";
 
     private final E2eCanonicalSnapshotSaver e2eCanonicalSnapshotSaver;
     private final PipelineRunService        pipelineRunService;
@@ -47,13 +50,30 @@ public class E2ECanonicalSaver implements ArtifactSaver {
             log.info("Canonical model already saved for uid={} rawDataRefId={} (batchId={}) — сохранение пропущено",
                     artifactUid, rawDataRefId, batchId);
         } else {
-            E2ESequenceSnapshot snapshot = objectMapper.readValue(canonicalSnapshotJson, E2ESequenceSnapshot.class);
-            E2eCanonicalSnapshotSaver.SaveStats stats =
-                    e2eCanonicalSnapshotSaver.saveSnapshot(snapshot, rawDataRefId, runId, artifactUid, artifactType);
+            E2eCanonicalSnapshotSaver.SaveStats stats = STRUCTURIZR_SEQUENCE_TYPE.equals(artifactType)
+                    ? saveStructurizrScenarios(artifactUid, artifactType, rawDataRefId, runId, canonicalSnapshotJson)
+                    : e2eCanonicalSnapshotSaver.saveSnapshot(
+                            objectMapper.readValue(canonicalSnapshotJson, E2ESequenceSnapshot.class),
+                            rawDataRefId, runId, artifactUid, artifactType);
             log.info("Saved canonical model for uid={}: {}", artifactUid, stats);
             batchId = stats.getBatchId();
         }
 
         return SaveResult.of(Map.of("batchId", batchId != null ? batchId : -1L));
+    }
+
+    /**
+     * structurizr-sequence (SFDM-4236): снимок прогона — список сценариев, по одному на dynamic view.
+     * Каждый сохраняется тем же E2eCanonicalSnapshotSaver, что и e2e; пустой список сюда не доходит —
+     * его останавливают validator и transformer.
+     */
+    private E2eCanonicalSnapshotSaver.SaveStats saveStructurizrScenarios(String artifactUid, String artifactType,
+            long rawDataRefId, Long runId, String canonicalSnapshotJson) throws Exception {
+        StructurizrE2eSnapshot snapshot = objectMapper.readValue(canonicalSnapshotJson, StructurizrE2eSnapshot.class);
+        if (snapshot == null || snapshot.getScenarios().isEmpty()) {
+            throw new IllegalStateException("Structurizr snapshot for uid=" + artifactUid + " has no e2e scenarios");
+        }
+        return e2eCanonicalSnapshotSaver.saveSnapshots(snapshot.getScenarios(), rawDataRefId, runId,
+                artifactUid, artifactType);
     }
 }

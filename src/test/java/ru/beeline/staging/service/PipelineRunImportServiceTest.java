@@ -249,6 +249,71 @@ class PipelineRunImportServiceTest {
                 .isEqualTo("/api/v1/pipeline-runs/77/status?waitFor=awaiting_review&timeoutMs=30000");
     }
 
+    @Test
+    @DisplayName("structurizr-sequence: docId существующего документа создаёт один прогон")
+    void startsStructurizrRunForExistingDocument() {
+        when(documentServiceClient.fetchContent(42L)).thenReturn("{\"model\":{}}");
+
+        CreatePipelineRunResponse response = service.createImportRun(structurizrRequest("{\"docId\": 42}"), null);
+
+        assertThat(response.artifactType()).isEqualTo(PipelineRunImportService.STRUCTURIZR_SEQUENCE_TYPE);
+        assertThat(response.artifactUid()).isEqualTo("CHECKOUT");
+        verify(pipelineExecutionService).submitArtifactChain(77L, "structurizr-sequence", "structurizr-sequence");
+        assertThat(savedRun().getBranch()).isEqualTo("main");
+    }
+
+    @Test
+    @DisplayName("structurizr-sequence: документа нет в document-service — 404, прогон не создаётся")
+    void rejectsStructurizrRunWithoutDocument() {
+        when(documentServiceClient.fetchContent(42L)).thenThrow(new DocumentNotFoundException(42L));
+
+        assertThatThrownBy(() -> service.createImportRun(structurizrRequest("{\"docId\": 42}"), null))
+                .isInstanceOf(PipelineRunNotFoundException.class)
+                .hasMessage("Документ не найден в document-service: docId=42");
+        verify(pipelineRunRepository, never()).save(any(PipelineRun.class));
+        verify(pipelineExecutionService, never()).submitArtifactChain(anyLong(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("structurizr-sequence: без docId, с нечисловым docId или с plantUml — 400, прогон не создаётся")
+    void rejectsStructurizrRunWithoutNumericDocId() {
+        assertThatThrownBy(() -> service.createImportRun(structurizrRequest("{}"), null))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessageContaining("payload.docId обязательно");
+        assertThatThrownBy(() -> service.createImportRun(structurizrRequest("{\"docId\": \"42\"}"), null))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessageContaining("целым числом");
+        assertThatThrownBy(() -> service.createImportRun(structurizrRequest("{\"docId\": 4.2}"), null))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessageContaining("целым числом");
+        assertThatThrownBy(() -> service.createImportRun(structurizrRequest(
+                "{\"docId\": 42, \"plantUml\": \"@startuml\"}"), null))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessageContaining("plantUml");
+        verify(pipelineRunRepository, never()).save(any(PipelineRun.class));
+        verify(documentServiceClient, never()).fetchContent(anyLong());
+    }
+
+    @Test
+    @DisplayName("structurizr-sequence: повторный запуск, пока прежний не завершён, — та же ошибка активного прогона")
+    void rejectsSecondActiveStructurizrRun() {
+        when(documentServiceClient.fetchContent(42L)).thenReturn("{}");
+        PipelineRun active = new PipelineRun();
+        active.setId(11L);
+        when(pipelineRunRepository.findFirstByArtifactUidAndArtifactTypeAndStatusNotInOrderByStartedAtDesc(
+                eq("CHECKOUT"), eq("structurizr-sequence"), anyList())).thenReturn(Optional.of(active));
+
+        assertThatThrownBy(() -> service.createImportRun(structurizrRequest("{\"docId\": 42}"), null))
+                .isInstanceOf(ActivePipelineRunException.class);
+    }
+
+    private CreatePipelineRunRequest structurizrRequest(String payloadJson) {
+        CreatePipelineRunRequest request = request(payloadJson);
+        request.setArtifactType(PipelineRunImportService.STRUCTURIZR_SEQUENCE_TYPE);
+        request.setArtifactUid("CHECKOUT");
+        return request;
+    }
+
     private CreatePipelineRunRequest request(String payloadJson) {
         CreatePipelineRunRequest request = new CreatePipelineRunRequest();
         request.setArtifactType(E2E_PLANTUML);
