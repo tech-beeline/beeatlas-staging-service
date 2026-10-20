@@ -12,6 +12,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import ru.beeline.staging.config.PipelineExecutors;
 import ru.beeline.staging.domain.Configuration;
 import ru.beeline.staging.domain.PipelineRun;
@@ -74,8 +76,10 @@ public class PipelineExecutionService {
     }
 
     public void submitArtifactChain(Long runId, String artifactType, String configCode) {
-        dispatch(pipelineExecutors.artifact(configCode), "artifact chain runId=" + runId,
-                () -> runArtifactChain(runId, artifactType));
+        // Inside a transaction the run row (or its new status) is not visible to the worker's claim()
+        // until commit — dispatching earlier makes the claim miss and leaves the run to the resume poller.
+        afterCommit(() -> dispatch(pipelineExecutors.artifact(configCode), "artifact chain runId=" + runId,
+                () -> runArtifactChain(runId, artifactType)));
     }
 
     void runScan(Configuration config) {
@@ -107,6 +111,8 @@ public class PipelineExecutionService {
             if ("pre-adapter".equals(stageName) || completedStages.contains(stageName)) continue;
             if (isPausedForReview(runId)) {
                 log.info("Run {} is paused for review — chain waits before stage {}", runId, stageName);
+                // A held lease would make the chain submitted by apply skip its claim and wait for lease expiry.
+                pipelineRunRepository.releaseLease(runId, ownerId);
                 return;
             }
             if (!executeStageWithMetrics(stageName, runId, artifactType)) return;
@@ -177,6 +183,19 @@ public class PipelineExecutionService {
             } catch (Throwable t) {
  
                 log.error("Unhandled throwable running {}", description, t);
+            }
+        });
+    }
+
+    private static void afterCommit(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                action.run();
             }
         });
     }
