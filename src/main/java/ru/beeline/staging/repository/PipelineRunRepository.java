@@ -83,9 +83,17 @@ public interface PipelineRunRepository extends JpaRepository<PipelineRun, Long> 
     @Query("UPDATE PipelineRun r SET r.ownerId = :ownerId, r.leaseExpiresAt = :until, " +
            "r.resumeCount = r.resumeCount + 1 " +
            "WHERE r.id = :runId AND r.status <> 'completed' AND r.status <> 'failed' AND r.status <> 'cancelled' " +
+           "AND r.status <> 'awaiting_review' AND r.status <> 'reviewing' " +
+           "AND r.status <> 'completed_without_publish' " +
            "AND (r.ownerId IS NULL OR r.leaseExpiresAt < :now)")
     int claim(@Param("runId") Long runId, @Param("ownerId") String ownerId,
               @Param("until") LocalDateTime until, @Param("now") LocalDateTime now);
+
+    @Transactional
+    @Modifying
+    @Query("UPDATE PipelineRun r SET r.ownerId = NULL, r.leaseExpiresAt = NULL " +
+           "WHERE r.id = :runId AND r.ownerId = :ownerId")
+    int releaseLease(@Param("runId") Long runId, @Param("ownerId") String ownerId);
 
     @Transactional
     @Modifying
