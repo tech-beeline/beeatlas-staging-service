@@ -31,6 +31,15 @@ public class InterfaceMatchService {
     public InterfaceVersion matchOrCreate(String uid, String extUid, String protocol, String name,
                                            String specLink, String version, String description, String sourceMetric,
                                            Long containerVersionId, String jsonPointer, Long rawDataRefId, Long batchId, String branch) {
+        return matchOrCreate(uid, extUid, protocol, name, specLink, version, description, sourceMetric, null,
+                containerVersionId, jsonPointer, rawDataRefId, batchId, branch);
+    }
+
+    @Transactional
+    public InterfaceVersion matchOrCreate(String uid, String extUid, String protocol, String name,
+                                           String specLink, String version, String description, String sourceMetric,
+                                           Map<String, Object> additionalAttrs,
+                                           Long containerVersionId, String jsonPointer, Long rawDataRefId, Long batchId, String branch) {
         boolean[] created = {false};
         InterfaceEntity entity = interfaceRepository.findByUid(uid).orElseGet(() -> {
             created[0] = true;
@@ -53,6 +62,7 @@ public class InterfaceMatchService {
         if (version != null) attrs.put("version", version);
         if (description != null) attrs.put("description", description);
         if (sourceMetric != null) attrs.put("source_metric", sourceMetric);
+        if (additionalAttrs != null) attrs.putAll(additionalAttrs);
         String jsonData = JsonDataValidator.toJsonData(attrs);
         JsonDataValidator.validate(jsonData);
         versionEntity.setJsonData(jsonData);

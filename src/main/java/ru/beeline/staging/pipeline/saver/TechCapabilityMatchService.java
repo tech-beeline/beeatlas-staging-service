@@ -30,6 +30,13 @@ public class TechCapabilityMatchService {
     @Transactional
     public TechCapabilityVersion matchOrCreate(String uid, String extUid, String name, String description,
                                                 String jsonPointer, Long rawDataRefId, Long batchId, String branch) {
+        return matchOrCreate(uid, extUid, name, description, null, jsonPointer, rawDataRefId, batchId, branch);
+    }
+
+    @Transactional
+    public TechCapabilityVersion matchOrCreate(String uid, String extUid, String name, String description,
+                                                Map<String, Object> additionalAttrs,
+                                                String jsonPointer, Long rawDataRefId, Long batchId, String branch) {
         boolean[] created = {false};
         TechCapability entity = techCapabilityRepository.findByUid(uid).orElseGet(() -> {
             created[0] = true;
@@ -48,6 +55,7 @@ public class TechCapabilityMatchService {
         version.setName(name);
         Map<String, Object> attrs = new HashMap<>();
         if (description != null) attrs.put("description", description);
+        if (additionalAttrs != null) attrs.putAll(additionalAttrs);
         String jsonData = JsonDataValidator.toJsonData(attrs);
         JsonDataValidator.validate(jsonData);
         version.setJsonData(jsonData);
