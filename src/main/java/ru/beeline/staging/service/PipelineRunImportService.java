@@ -37,6 +37,7 @@ public class PipelineRunImportService {
     public static final String USECASE_TYPE = "usecase";
     public static final String E2E_PLANTUML_TYPE = "e2e-plantuml";
     public static final String STRUCTURIZR_SEQUENCE_TYPE = "structurizr-sequence";
+    public static final String STRUCTURIZR_ARCHITECTURE_TYPE = "structurizr-architecture";
 
     private static final int MAX_BRANCH_LENGTH = 64;
     private static final int MAX_PLANT_UML_BYTES = 512 * 1024;
@@ -136,6 +137,7 @@ public class PipelineRunImportService {
             case USECASE_TYPE -> validateUseCasePayload(payload);
             case E2E_PLANTUML_TYPE -> validateE2ePlantUmlPayload(payload);
             case STRUCTURIZR_SEQUENCE_TYPE -> validateStructurizrSequencePayload(payload);
+            case STRUCTURIZR_ARCHITECTURE_TYPE -> validateStructurizrArchitecturePayload(payload);
             default -> { }
         }
     }
@@ -180,6 +182,14 @@ public class PipelineRunImportService {
         JsonNode docId = payload.get("docId");
         if (!docId.canConvertToLong()) {
             throw new PipelineRunBadRequestException("Поле payload.docId должно быть числом");
+        }
+        requireDocumentExists(docId.asLong());
+    }
+
+    private void validateStructurizrArchitecturePayload(JsonNode payload) {
+        JsonNode docId = payload.get("docId");
+        if (docId == null || docId.isNull() || !docId.canConvertToLong()) {
+            throw new PipelineRunBadRequestException("Поле payload.docId обязательно и должно быть числом");
         }
         requireDocumentExists(docId.asLong());
     }
