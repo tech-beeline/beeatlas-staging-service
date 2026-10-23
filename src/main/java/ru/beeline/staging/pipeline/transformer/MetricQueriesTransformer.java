@@ -57,12 +57,15 @@ public class MetricQueriesTransformer implements ArtifactTransformer {
     @Override
     public TransformResult transform(String artifactUid, String rawContent, StageContext context) throws Exception {
         JsonNode root = objectMapper.readTree(rawContent);
-        JsonNode sparxMetadata = root.path("sparxMetadata");
+        JsonNode sourceMetadata = root.path("sourceMetadata");
+        if (sourceMetadata.isMissingNode() || sourceMetadata.isNull()) {
+            sourceMetadata = root.path("sparxMetadata");
+        }
         JsonNode dashboard = root.path("grafanaDashboard").path("dashboard");
         JsonNode resolvedDatasources = root.path("resolvedDatasources");
 
-        String entityType = sparxMetadata.path("entity_type").asText(null);
-        String artifactName = sparxMetadata.path("name").asText(null);
+        String entityType = sourceMetadata.path("entity_type").asText(null);
+        String artifactName = sourceMetadata.path("name").asText(null);
 
         List<ArtifactNotice> notices = new ArrayList<>();
         List<MetricTemplate> metricTemplates = new ArrayList<>();

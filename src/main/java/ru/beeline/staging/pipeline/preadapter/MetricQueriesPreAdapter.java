@@ -4,9 +4,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import ru.beeline.staging.domain.Configuration;
-import ru.beeline.staging.sparx.MetricQueriesEntityTypeResolver;
-import ru.beeline.staging.sparx.SparxMetricQueriesRepository;
-import ru.beeline.staging.sparx.dto.MetricQueriesSourceMeta;
+import ru.beeline.staging.product.FdmSourceMetricCatalog;
+import ru.beeline.staging.product.FdmSourceMetricCatalog.SourceMetricEntry;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,34 +20,37 @@ public class MetricQueriesPreAdapter implements ArtifactPreAdapter {
 
     public static final String MODULE_CODE = "metric-queries-preadapter";
 
-    private final SparxMetricQueriesRepository sparxMetricQueriesRepository;
+    private final FdmSourceMetricCatalog sourceMetricCatalog;
 
     @Override
     public String moduleCode() { return MODULE_CODE; }
 
     @Override
-    public String description() { return "Scans Sparx EA for objects carrying property api-metric-template"; }
+    public String description() {
+        return "Scans fdm-products GET /api/v1/source-metric for product/container/interface Grafana links";
+    }
 
     @Override
     public List<FoundArtifact> scan(Configuration config) {
-        List<MetricQueriesSourceMeta> rows = sparxMetricQueriesRepository.findAll();
-        log.info("Sparx scan metric-queries: found {} objects with api-metric-template for configId={}",
+        List<SourceMetricEntry> rows = sourceMetricCatalog.list();
+        log.info("fdm scan metric-queries: found {} source-metric links for configId={}",
                 rows.size(), config.getId());
 
         List<FoundArtifact> found = new ArrayList<>();
-        for (MetricQueriesSourceMeta row : rows) {
+        for (SourceMetricEntry row : rows) {
             Map<String, Object> metadata = new HashMap<>();
-            metadata.put("entity_type", MetricQueriesEntityTypeResolver.resolve(row));
-            metadata.put("name", row.getName());
-            metadata.put("apiMetricTemplateUrl", row.getApiMetricTemplate());
-            found.add(new FoundArtifact(row.getUid(), metadata));
+            metadata.put("entity_type", row.entityType());
+            metadata.put("name", row.name());
+            metadata.put("apiMetricTemplateUrl", row.sourceMetric());
+            metadata.put("fdmId", row.fdmId());
+            found.add(new FoundArtifact(row.uid(), metadata));
         }
 
         Map<String, Long> countByUid = found.stream()
                 .collect(Collectors.groupingBy(FoundArtifact::uid, Collectors.counting()));
         countByUid.forEach((uid, count) -> {
             if (count > 1) {
-                log.warn("metric-queries pre-adapter: duplicate uid={} ({} colliding Sparx objects, alias collision)",
+                log.warn("metric-queries pre-adapter: duplicate uid={} ({} colliding fdm source-metric rows)",
                         uid, count);
             }
         });

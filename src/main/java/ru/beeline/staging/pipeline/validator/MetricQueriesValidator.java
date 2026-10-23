@@ -36,6 +36,7 @@ public class MetricQueriesValidator implements ArtifactValidator {
         JsonNode root = objectMapper.readTree(rawContent);
         JsonNode dashboardWrapper = root.path("grafanaDashboard");
         List<ArtifactNotice> notices = new ArrayList<>();
+        validateSourceMetricUrl(root, artifactUid, notices);
 
         if (dashboardWrapper.isMissingNode() || dashboardWrapper.isNull() || !dashboardWrapper.path("dashboard").isObject()) {
             notices.add(error("metric_queries.validation.grafana.invalid_dashboard",
@@ -67,6 +68,27 @@ public class MetricQueriesValidator implements ArtifactValidator {
         long errorCount = notices.stream().filter(n -> "error".equals(n.level())).count();
         log.info("metric-queries validation for uid={}: {} notice(s), {} error(s)", artifactUid, notices.size(), errorCount);
         return notices.isEmpty() ? ValidateResult.empty() : ValidateResult.of(notices);
+    }
+
+    private void validateSourceMetricUrl(JsonNode root, String artifactUid, List<ArtifactNotice> notices) {
+        JsonNode metadata = root.path("sourceMetadata");
+        if (metadata.isMissingNode() || metadata.isNull()) {
+            metadata = root.path("sparxMetadata");
+        }
+        if (metadata.isMissingNode() || metadata.isNull()) {
+            return;
+        }
+        String url = metadata.path("apiMetricTemplateUrl").asText(null);
+        if (url == null || url.isBlank()) {
+            notices.add(error("metric_queries.validation.source_metric.missing_url",
+                    "sourceMetric URL is missing", artifactUid, "/sourceMetadata/apiMetricTemplateUrl"));
+            return;
+        }
+        if (!url.contains("/d/") && !url.contains("/d-solo/")) {
+            notices.add(error("metric_queries.validation.source_metric.not_grafana_url",
+                    "sourceMetric is not a Grafana dashboard URL: " + url, artifactUid,
+                    "/sourceMetadata/apiMetricTemplateUrl"));
+        }
     }
 
     private void validateFirstPanel(JsonNode panel0, String artifactUid, List<ArtifactNotice> notices) {
