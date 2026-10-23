@@ -14,6 +14,7 @@ import ru.beeline.staging.product.dto.ContainerByCodeSummary;
 import ru.beeline.staging.product.dto.OperationSearchResponse;
 import ru.beeline.staging.product.dto.ProductAliasSummary;
 import ru.beeline.staging.product.dto.ProductSummary;
+import ru.beeline.staging.product.dto.source.SourceMetricResponse;
 import ru.beeline.staging.product.dto.search.MatchedArchOperation;
 import ru.beeline.staging.product.dto.search.OperationMatchCandidate;
 
@@ -100,6 +101,17 @@ public class ProductServiceClient {
         } catch (Exception e) {
             throw new IllegalStateException("Failed to search matched operations: url=" + url
                     + " candidates=" + candidates.size() + " — " + e.getMessage(), e);
+        }
+    }
+
+    public SourceMetricResponse getSourceMetrics() {
+        String url = baseUrl + "/api/v1/source-metric";
+        log.info("Fetching source metrics: url={}", url);
+        try {
+            SourceMetricResponse response = restTemplate.getForObject(url, SourceMetricResponse.class);
+            return response != null ? response : new SourceMetricResponse();
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to fetch source metrics: url=" + url + " — " + e.getMessage(), e);
         }
     }
 

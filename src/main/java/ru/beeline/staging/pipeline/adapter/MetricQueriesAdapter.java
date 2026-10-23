@@ -8,10 +8,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import ru.beeline.staging.grafana.GrafanaClient;
 import ru.beeline.staging.grafana.dto.GrafanaDatasource;
+import ru.beeline.staging.product.FdmSourceMetricCatalog;
+import ru.beeline.staging.product.FdmSourceMetricCatalog.SourceMetricEntry;
 import ru.beeline.staging.repository.RawDataRefRepository;
-import ru.beeline.staging.sparx.MetricQueriesEntityTypeResolver;
-import ru.beeline.staging.sparx.SparxMetricQueriesRepository;
-import ru.beeline.staging.sparx.dto.MetricQueriesSourceMeta;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -31,10 +30,10 @@ public class MetricQueriesAdapter implements ArtifactAdapter {
     private static final String DATASOURCE_VARIABLE_NAME = "DATASOURCE";
     private static final String DATASOURCE_PLACEHOLDER   = "${DATASOURCE}";
 
-    private final SparxMetricQueriesRepository sparxMetricQueriesRepository;
-    private final GrafanaClient                grafanaClient;
-    private final RawDataRefRepository         rawDataRefRepository;
-    private final ObjectMapper                 objectMapper;
+    private final FdmSourceMetricCatalog sourceMetricCatalog;
+    private final GrafanaClient          grafanaClient;
+    private final RawDataRefRepository   rawDataRefRepository;
+    private final ObjectMapper           objectMapper;
 
     private final Map<String, String> dashboardCache = new ConcurrentHashMap<>();
     private final Map<String, List<GrafanaDatasource>> datasourceCache = new ConcurrentHashMap<>();
@@ -44,20 +43,21 @@ public class MetricQueriesAdapter implements ArtifactAdapter {
     public String moduleCode() { return MODULE_CODE; }
 
     @Override
-    public String description() { return "Loads a Grafana dashboard (Full Export) by the object's api-metric-template URL"; }
+    public String description() { return "Loads a Grafana dashboard (Full Export) by fdm sourceMetric URL"; }
 
     @Override
     public Map<String, Object> load(String artifactUid, String sourceId, StageContext context) throws Exception {
-        MetricQueriesSourceMeta source = sparxMetricQueriesRepository.findByUid(artifactUid)
+        SourceMetricEntry source = sourceMetricCatalog.findByUid(artifactUid)
                 .orElseThrow(() -> new IllegalStateException(
-                        "Object no longer carries api-metric-template in Sparx EA: uid=" + artifactUid));
+                        "source-metric no longer present in fdm-products: uid=" + artifactUid));
 
-        Map<String, Object> sparxMetadata = new LinkedHashMap<>();
-        sparxMetadata.put("entity_type", MetricQueriesEntityTypeResolver.resolve(source));
-        sparxMetadata.put("name", source.getName());
-        sparxMetadata.put("apiMetricTemplateUrl", source.getApiMetricTemplate());
+        Map<String, Object> sourceMetadata = new LinkedHashMap<>();
+        sourceMetadata.put("entity_type", source.entityType());
+        sourceMetadata.put("name", source.name());
+        sourceMetadata.put("apiMetricTemplateUrl", source.sourceMetric());
+        sourceMetadata.put("fdmId", source.fdmId());
 
-        String dashboardUid = GrafanaClient.extractDashboardUid(source.getApiMetricTemplate());
+        String dashboardUid = GrafanaClient.extractDashboardUid(source.sourceMetric());
         String dashboardJson = dashboardCache.computeIfAbsent(dashboardUid, uid -> {
             log.info("Fetching Grafana dashboard uid={} for artifactUid={}", uid, artifactUid);
             return grafanaClient.getDashboardByUID(uid);
@@ -67,7 +67,7 @@ public class MetricQueriesAdapter implements ArtifactAdapter {
         Map<String, Object> resolvedDatasources = resolveDatasources(dashboardRoot);
 
         Map<String, Object> combined = new LinkedHashMap<>();
-        combined.put("sparxMetadata", sparxMetadata);
+        combined.put("sourceMetadata", sourceMetadata);
         combined.put("grafanaDashboard", dashboardRoot);
         combined.put("resolvedDatasources", resolvedDatasources);
 
