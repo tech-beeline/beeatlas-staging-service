@@ -13,6 +13,8 @@ import java.util.List;
  * Канонический снимок выгрузки архитектуры продукта из workspace.json Structurizr.
  * Коды контейнеров и интерфейсов — полные (до укорочения при публикации);
  * коды технических возможностей — без префикса мнемоники, его добавляет publisher.
+ * Плоские capabilities и technologies читают saver и publisher; technologies на контейнере —
+ * только для показа дерева на паузе (SFDM-4267), saver и publisher её не читают.
  */
 @Data
 public class StructurizrArchitectureSnapshot {
@@ -38,6 +40,8 @@ public class StructurizrArchitectureSnapshot {
         private String description;
         private String version;
         private String extUid;
+        /** Технологии, определившиеся по полю technology этого контейнера, в порядке его фрагментов. */
+        private List<TechnologyDraft> technologies = new ArrayList<>();
         private List<InterfaceDraft> interfaces = new ArrayList<>();
     }
 

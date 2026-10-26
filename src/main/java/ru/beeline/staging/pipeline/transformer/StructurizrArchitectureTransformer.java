@@ -20,6 +20,7 @@ import ru.beeline.staging.product.dto.ProductSummary;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -84,10 +85,11 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
         List<ArtifactNotice> notices = new ArrayList<>();
         StructurizrArchitectureSnapshot snapshot = new StructurizrArchitectureSnapshot();
         snapshot.setProduct(productOf(system, artifactUid));
-        snapshot.setContainers(containersOf(system, root, mnemonic, notices));
+        Map<StructurizrArchitectureSnapshot.ContainerDraft, String> technologyFields = new IdentityHashMap<>();
+        snapshot.setContainers(containersOf(system, root, mnemonic, notices, technologyFields));
         applyCapabilityFix(snapshot, mnemonic, notices);
         snapshot.setCapabilities(capabilitiesOf(system, root));
-        snapshot.setTechnologies(technologiesOf(system, notices));
+        snapshot.setTechnologies(technologiesOf(system, snapshot.getContainers(), technologyFields, notices));
 
         log.info("Transformed Structurizr architecture uid={}: containers={} capabilities={} technologies={}",
                 artifactUid, snapshot.getContainers().size(), snapshot.getCapabilities().size(),
@@ -119,7 +121,8 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
     // ---------------------------------------------------------------- контейнеры и интерфейсы
 
     private List<StructurizrArchitectureSnapshot.ContainerDraft> containersOf(JsonNode system, JsonNode root,
-            String mnemonic, List<ArtifactNotice> notices) {
+            String mnemonic, List<ArtifactNotice> notices,
+            Map<StructurizrArchitectureSnapshot.ContainerDraft, String> technologyFields) {
         List<StructurizrArchitectureSnapshot.ContainerDraft> result = new ArrayList<>();
         for (JsonNode container : system.path("containers")) {
             if (isLandscape(container)) {
@@ -151,6 +154,7 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
             draft.setVersion(textOrNull(container.path("properties"), "version"));
             draft.setExtUid(textOrNull(container, "id"));
             draft.setInterfaces(interfaces);
+            technologyFields.put(draft, textOrNull(container, "technology"));
             result.add(draft);
         }
         return result;
@@ -373,8 +377,12 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
     /**
      * Технологии техрадара по полю technology контейнеров (кроме landscape), отбор как check_tr + check_technology:
      * в снимок входит технология, чей label в нижнем регистре равен фрагменту, в который он вошёл как подстрока.
+     * Плоский список берёт технологии всех контейнеров системы, включая контейнеры без API; контейнеру снимка
+     * записываются технологии его собственного поля technology по тем же правилам.
      */
     private List<StructurizrArchitectureSnapshot.TechnologyDraft> technologiesOf(JsonNode system,
+            List<StructurizrArchitectureSnapshot.ContainerDraft> containers,
+            Map<StructurizrArchitectureSnapshot.ContainerDraft, String> technologyFields,
             List<ArtifactNotice> notices) {
         List<TechradarServiceClient.TechEntry> catalog;
         try {
@@ -386,29 +394,21 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
             return List.of();
         }
 
+        for (StructurizrArchitectureSnapshot.ContainerDraft container : containers) {
+            container.setTechnologies(containerTechnologiesOf(fragmentsOf(technologyFields.get(container)), catalog));
+        }
+
         Set<String> fragments = new LinkedHashSet<>();
         for (JsonNode container : system.path("containers")) {
             if (isLandscape(container)) {
                 continue;
             }
-            String technology = textOrNull(container, "technology");
-            if (technology == null || technology.isBlank()) {
-                continue;
-            }
-            for (String piece : TECHNOLOGY_SPLIT_PATTERN.split(technology)) {
-                String fragment = piece.strip().toLowerCase(Locale.ROOT);
-                if (fragment.isEmpty() || DIGITS_ONLY_PATTERN.matcher(fragment).matches()) {
-                    continue;
-                }
-                fragments.add(fragment);
-            }
+            fragments.addAll(fragmentsOf(textOrNull(container, "technology")));
         }
 
         Set<String> matchedFragments = new LinkedHashSet<>();
         for (String fragment : fragments) {
-            boolean matched = catalog.stream()
-                    .anyMatch(tech -> fragment.contains(tech.label().toLowerCase(Locale.ROOT)));
-            if (matched) {
+            if (matchesCatalog(fragment, catalog)) {
                 matchedFragments.add(fragment);
             }
         }
@@ -417,13 +417,55 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
         Set<Long> seenIds = new HashSet<>();
         for (TechradarServiceClient.TechEntry tech : catalog) {
             if (matchedFragments.contains(tech.label().toLowerCase(Locale.ROOT)) && seenIds.add(tech.id())) {
-                StructurizrArchitectureSnapshot.TechnologyDraft draft = new StructurizrArchitectureSnapshot.TechnologyDraft();
-                draft.setId(tech.id());
-                draft.setLabel(tech.label());
-                result.add(draft);
+                result.add(technologyDraftOf(tech));
             }
         }
         return result;
+    }
+
+    /** Технологии одного контейнера: порядок — порядок фрагментов его поля technology, одна технология — один раз. */
+    private static List<StructurizrArchitectureSnapshot.TechnologyDraft> containerTechnologiesOf(
+            Set<String> fragments, List<TechradarServiceClient.TechEntry> catalog) {
+        List<StructurizrArchitectureSnapshot.TechnologyDraft> result = new ArrayList<>();
+        Set<Long> seenIds = new HashSet<>();
+        for (String fragment : fragments) {
+            if (!matchesCatalog(fragment, catalog)) {
+                continue;
+            }
+            for (TechradarServiceClient.TechEntry tech : catalog) {
+                if (fragment.equals(tech.label().toLowerCase(Locale.ROOT)) && seenIds.add(tech.id())) {
+                    result.add(technologyDraftOf(tech));
+                }
+            }
+        }
+        return result;
+    }
+
+    private static Set<String> fragmentsOf(String technology) {
+        Set<String> fragments = new LinkedHashSet<>();
+        if (technology == null || technology.isBlank()) {
+            return fragments;
+        }
+        for (String piece : TECHNOLOGY_SPLIT_PATTERN.split(technology)) {
+            String fragment = piece.strip().toLowerCase(Locale.ROOT);
+            if (fragment.isEmpty() || DIGITS_ONLY_PATTERN.matcher(fragment).matches()) {
+                continue;
+            }
+            fragments.add(fragment);
+        }
+        return fragments;
+    }
+
+    private static boolean matchesCatalog(String fragment, List<TechradarServiceClient.TechEntry> catalog) {
+        return catalog.stream().anyMatch(tech -> fragment.contains(tech.label().toLowerCase(Locale.ROOT)));
+    }
+
+    private static StructurizrArchitectureSnapshot.TechnologyDraft technologyDraftOf(
+            TechradarServiceClient.TechEntry tech) {
+        StructurizrArchitectureSnapshot.TechnologyDraft draft = new StructurizrArchitectureSnapshot.TechnologyDraft();
+        draft.setId(tech.id());
+        draft.setLabel(tech.label());
+        return draft;
     }
 
     private ArtifactNotice warning(String code, String reason, String entityUid) {

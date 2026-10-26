@@ -77,6 +77,7 @@ public class PipelineDefinitions {
                                         "validator", StructurizrArchitectureValidator.MODULE_CODE,
                                         "transformer", StructurizrArchitectureTransformer.MODULE_CODE,
                                         "saver", StructurizrArchitectureCanonicalSaver.MODULE_CODE,
+                                        "manual", MANUAL_MODULE_CODE,
                                         "publisher", StructurizrArchitecturePublisher.MODULE_CODE),
                         "structurizr-sequence", Map.of(
                                         "adapter", StructurizrSequenceAdapter.MODULE_CODE,

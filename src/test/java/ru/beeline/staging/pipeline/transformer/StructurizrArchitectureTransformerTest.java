@@ -275,6 +275,66 @@ class StructurizrArchitectureTransformerTest {
                 .anyMatch(notice -> StructurizrArchitectureTransformer.NOTICE_CAPABILITY_SKIPPED.equals(notice.code()));
     }
 
+    @Test
+    @DisplayName("SFDM-4267: технология стоит на контейнере, по полю technology которого она определилась")
+    void technologiesArePlacedOnTheirContainer() throws Exception {
+        String workspace = workspaceOf("""
+                { "id": "10", "name": "App", "technology": "Kafka; Java, java", "properties": { "external_name": "app" },
+                  "components": [ { "id": "1", "name": "api", "properties": { "type": "api" } } ] },
+                { "id": "11", "name": "Worker", "technology": "java 17", "properties": { "external_name": "worker" },
+                  "components": [ { "id": "2", "name": "jobs", "properties": { "type": "api" } } ] },
+                { "id": "12", "name": "Billing", "technology": "Java", "properties": { "external_name": "billing" },
+                  "components": [ { "id": "3", "name": "pay", "properties": { "type": "api" } } ] }
+                """);
+        StructurizrArchitectureSnapshot snapshot = transform(workspace);
+
+        assertThat(snapshot.getContainers().get(0).getTechnologies())
+                .extracting(StructurizrArchitectureSnapshot.TechnologyDraft::getLabel)
+                .containsExactly("Kafka", "Java");
+        assertThat(snapshot.getContainers().get(1).getTechnologies()).isEmpty();
+        assertThat(snapshot.getContainers().get(2).getTechnologies())
+                .extracting(StructurizrArchitectureSnapshot.TechnologyDraft::getId)
+                .containsExactly(18L);
+        assertThat(snapshot.getTechnologies())
+                .extracting(StructurizrArchitectureSnapshot.TechnologyDraft::getId)
+                .containsExactly(18L, 7L);
+    }
+
+    @Test
+    @DisplayName("SFDM-4267: технология контейнера вне дерева остаётся только в плоском technologies[]")
+    void technologyOfContainerOutsideTheTreeStaysFlat() throws Exception {
+        String workspace = workspaceOf("""
+                { "id": "10", "name": "App", "technology": "Java", "properties": { "external_name": "app" },
+                  "components": [ { "id": "1", "name": "api", "properties": { "type": "api" } } ] },
+                { "id": "11", "name": "Queue", "technology": "Kafka", "properties": { "external_name": "queue" },
+                  "components": [] },
+                { "id": "13", "name": "Landscape", "technology": "Kafka",
+                  "properties": { "source": "landscape", "external_name": "land" },
+                  "components": [ { "id": "4", "name": "api", "properties": { "type": "api" } } ] }
+                """);
+        StructurizrArchitectureSnapshot snapshot = transform(workspace);
+
+        assertThat(snapshot.getContainers()).singleElement().satisfies(container ->
+                assertThat(container.getTechnologies())
+                        .extracting(StructurizrArchitectureSnapshot.TechnologyDraft::getLabel)
+                        .containsExactly("Java"));
+        assertThat(snapshot.getTechnologies())
+                .extracting(StructurizrArchitectureSnapshot.TechnologyDraft::getLabel)
+                .containsExactly("Java", "Kafka");
+    }
+
+    @Test
+    @DisplayName("SFDM-4267: недоступный техрадар оставляет technologies контейнера пустым")
+    void techradarUnavailableLeavesContainerTechnologiesEmpty() throws Exception {
+        when(techradarServiceClient.fetchAllTech()).thenThrow(new IllegalStateException("503"));
+        String workspace = workspaceOf("""
+                { "id": "10", "name": "A", "technology": "Java", "properties": { "external_name": "a" },
+                  "components": [ { "id": "1", "name": "api", "properties": { "type": "api" } } ] }
+                """);
+
+        assertThat(transform(workspace).getContainers().get(0).getTechnologies()).isEmpty();
+    }
+
     private static String workspaceOf(String containersJson) {
         return """
                 {
