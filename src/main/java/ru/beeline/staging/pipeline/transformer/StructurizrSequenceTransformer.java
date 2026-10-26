@@ -14,7 +14,7 @@ import ru.beeline.staging.dto.notice.TransformResult;
 
 /**
  * SFDM-4236: строит по E2ESequenceSnapshot на каждую dynamic view целевой системы. Контекст паузы —
- * alias, docId и методы каждой диаграммы с connectionOperationId или null.
+ * alias, branch, docId и все sequence прогона с деревом вызовов и match каждого узла (SFDM-4268).
  */
 @Slf4j
 @Component
@@ -38,7 +38,7 @@ public class StructurizrSequenceTransformer implements ArtifactTransformer {
     public TransformResult transform(String artifactUid, String rawContent, StageContext context) throws Exception {
         JsonNode root = objectMapper.readTree(rawContent);
         JsonNode docId = context.payloadOrMissing().get("docId");
-        StructurizrDynamicViewDecomposer.Result result = decomposer.decompose(root, artifactUid,
+        StructurizrDynamicViewDecomposer.Result result = decomposer.decompose(root, artifactUid, context.branch(),
                 docId != null && docId.isIntegralNumber() ? docId.asLong() : null);
 
         StructurizrE2eSnapshot snapshot = result.snapshot();

@@ -38,6 +38,9 @@ import static ru.beeline.staging.pipeline.structurizr.StructurizrParsingUtils.te
  * (POST /api/v1/operation/search-matched), одним вызовом на весь набор кандидатов. Ровно одна найденная
  * операция — её id в connectionOperationId; notFound, пустой ответ или больше одной строки — null.
  * Недоступный поиск — ошибка transformer, снимок не пишется.</p>
+ *
+ * <p>SFDM-4268: контекст паузы — все sequence прогона и дерево вызовов каждой, собранное тем же проходом,
+ * что пишет operation_relations. В узле — match с результатом того же поиска: matched, not_found или skipped.</p>
  */
 @Slf4j
 @Component
@@ -98,10 +101,15 @@ public class StructurizrDynamicViewDecomposer {
         }
     }
 
-    private record Match(Integer operationId, Integer interfaceId, Map<String, Object> attributes) {
+    private record Match(Integer operationId, Integer interfaceId, Map<String, Object> attributes,
+                         StructurizrSequencePauseContext.Match view) {
     }
 
     public Result decompose(JsonNode root, String artifactUid, Long docId) {
+        return decompose(root, artifactUid, null, docId);
+    }
+
+    public Result decompose(JsonNode root, String artifactUid, String branch, Long docId) {
         List<ArtifactNotice> notices = new ArrayList<>();
 
         String cmdb = StructurizrParsingUtils.workspaceCmdb(root);
@@ -136,13 +144,15 @@ public class StructurizrDynamicViewDecomposer {
         }
 
         StructurizrE2eSnapshot snapshot = new StructurizrE2eSnapshot();
-        List<StructurizrSequencePauseContext.Diagram> diagrams = new ArrayList<>();
+        List<StructurizrSequencePauseContext.Sequence> sequences = new ArrayList<>();
         for (Map.Entry<View, List<Call>> entry : callsByView.entrySet()) {
             View view = entry.getKey();
-            List<StructurizrSequencePauseContext.Method> methods = new ArrayList<>();
+            List<StructurizrSequencePauseContext.Call> roots = new ArrayList<>();
             snapshot.getScenarios().add(buildScenario(view, entry.getValue(), apiByContainerKey, apiByProductKey,
-                    matchByKey, methods, notices));
-            diagrams.add(new StructurizrSequencePauseContext.Diagram(view.key(), view.name(), methods));
+                    matchByKey, roots, notices));
+            String description = view.description() == null || view.description().isBlank()
+                    ? null : view.description();
+            sequences.add(new StructurizrSequencePauseContext.Sequence(view.key(), view.name(), description, roots));
         }
 
         if (snapshot.getScenarios().isEmpty()) {
@@ -150,7 +160,8 @@ public class StructurizrDynamicViewDecomposer {
                     "reason", "Нет ни одной dynamic view системы " + cmdb + " с ключом")));
             return new Result(null, notices, null);
         }
-        return new Result(snapshot, notices, new StructurizrSequencePauseContext(artifactUid, docId, diagrams));
+        return new Result(snapshot, notices,
+                new StructurizrSequencePauseContext(artifactUid, branch, docId, sequences));
     }
 
     // ---------------------------------------------------------------- model indexes
@@ -421,7 +432,7 @@ public class StructurizrDynamicViewDecomposer {
                 MatchedArchOperation match = rows.get(0);
                 matchByKey.put(candidate.getKey(), new Match(match.getId(),
                         match.getInterfaceObj() != null ? match.getInterfaceObj().getId() : null,
-                        matchedAttributes(match)));
+                        matchedAttributes(match), matchedView(match)));
             } else if (rows.size() > 1) {
                 notices.add(notice(AMBIGUOUS_MATCH, "warning", Map.of(
                         "productCode", candidate.getValue().getProductCode(),
@@ -453,13 +464,33 @@ public class StructurizrDynamicViewDecomposer {
         return attributes;
     }
 
+    private static StructurizrSequencePauseContext.Match matchedView(MatchedArchOperation match) {
+        return new StructurizrSequencePauseContext.Match(StructurizrSequencePauseContext.MATCHED, match.getId(),
+                match.getName(), match.getType(),
+                match.getInterfaceObj() != null ? match.getInterfaceObj().getCode() : null,
+                match.getInterfaceObj() != null ? match.getInterfaceObj().getName() : null,
+                match.getContainer() != null ? match.getContainer().getCode() : null,
+                match.getContainer() != null ? match.getContainer().getName() : null,
+                match.getProduct() != null ? match.getProduct().getAlias() : null,
+                match.getProduct() != null ? match.getProduct().getName() : null);
+    }
+
+    /** match узла: тип UNKNOWN в поиск не входил — skipped; ровно одна строка поиска — matched; иначе not_found. */
+    private static StructurizrSequencePauseContext.Match matchOf(Call call, Match match) {
+        if (call.unknown()) {
+            return StructurizrSequencePauseContext.Match.of(StructurizrSequencePauseContext.SKIPPED);
+        }
+        return match != null ? match.view()
+                : StructurizrSequencePauseContext.Match.of(StructurizrSequencePauseContext.NOT_FOUND);
+    }
+
     // ---------------------------------------------------------------- snapshot of one diagram
 
     private E2ESequenceSnapshot buildScenario(View view, List<Call> calls,
                                               Map<String, ApiOperation> apiByContainerKey,
                                               Map<String, List<ApiOperation>> apiByProductKey,
                                               Map<String, Match> matchByKey,
-                                              List<StructurizrSequencePauseContext.Method> methods,
+                                              List<StructurizrSequencePauseContext.Call> roots,
                                               List<ArtifactNotice> notices) {
         E2ESequenceSnapshot snapshot = new E2ESequenceSnapshot();
         E2ESequenceSnapshot.E2eScenarioDraft scenario = new E2ESequenceSnapshot.E2eScenarioDraft();
@@ -475,20 +506,22 @@ public class StructurizrDynamicViewDecomposer {
         Map<String, E2ESequenceSnapshot.InterfaceDraft> interfaces = new LinkedHashMap<>();
         Map<String, E2ESequenceSnapshot.OperationDraft> operations = new LinkedHashMap<>();
         Map<String, String> activeOperationByElement = new HashMap<>();
+        Map<String, StructurizrSequencePauseContext.Call> activeNodeByElement = new HashMap<>();
         Map<String, String> excludedParentByElement = new HashMap<>();
         Map<String, Integer> callOrderByCaller = new HashMap<>();
 
         for (Call call : calls) {
             Element receiver = call.receiver();
             if (receiver == null) {
-                markExcluded(call, null, activeOperationByElement, excludedParentByElement);
+                markExcluded(call, null, activeOperationByElement, activeNodeByElement, excludedParentByElement);
                 continue;
             }
             String excludedParent = excludedParentByElement.get(call.callerId());
             if (excludedParent != null) {
                 notices.add(notice(EXCLUDE, "warning", Map.of("diagram", view.key(), "pointer", call.pointer(),
                         "reason", "parent_excluded", "parentPointer", excludedParent)));
-                markExcluded(call, excludedParent, activeOperationByElement, excludedParentByElement);
+                markExcluded(call, excludedParent, activeOperationByElement, activeNodeByElement,
+                        excludedParentByElement);
                 continue;
             }
 
@@ -515,8 +548,6 @@ public class StructurizrDynamicViewDecomposer {
                             "pointer", call.pointer(), "productCode", productUid, "method", call.type(),
                             "path", call.name())));
                 }
-                methods.add(new StructurizrSequencePauseContext.Method(call.type(), call.name(), productUid,
-                        match != null ? match.operationId() : null));
             }
 
             String callerOperation = activeOperationByElement.get(call.callerId());
@@ -530,7 +561,14 @@ public class StructurizrDynamicViewDecomposer {
             relation.setContext(call.pointer());
             snapshot.getOperationRelations().add(relation);
 
+            // узел дерева паузы: ребёнок того узла, который сейчас активная операция вызывающего
+            StructurizrSequencePauseContext.Call node = new StructurizrSequencePauseContext.Call(callOrder,
+                    call.type(), call.name(), productUid, matchOf(call, match));
+            StructurizrSequencePauseContext.Call parent = activeNodeByElement.get(call.callerId());
+            (parent == null ? roots : parent.calls()).add(node);
+
             activeOperationByElement.put(receiver.id(), operationUid);
+            activeNodeByElement.put(receiver.id(), node);
             excludedParentByElement.remove(receiver.id());
         }
 
@@ -542,12 +580,14 @@ public class StructurizrDynamicViewDecomposer {
     }
 
     private static void markExcluded(Call call, String parentPointer, Map<String, String> activeOperationByElement,
+                                     Map<String, StructurizrSequencePauseContext.Call> activeNodeByElement,
                                      Map<String, String> excludedParentByElement) {
         String receiverId = call.receiverId();
         if (receiverId == null) {
             return;
         }
         activeOperationByElement.remove(receiverId);
+        activeNodeByElement.remove(receiverId);
         excludedParentByElement.put(receiverId, parentPointer != null ? parentPointer : call.pointer());
     }
 

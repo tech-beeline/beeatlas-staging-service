@@ -7,6 +7,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import ru.beeline.staging.domain.PipelineRun;
 import ru.beeline.staging.dto.pipelinerun.PipelineRunDecisionsRequest;
+import ru.beeline.staging.dto.pipelinerun.UseCaseMappingRequest;
 import ru.beeline.staging.exception.PipelineRunBadRequestException;
 import ru.beeline.staging.repository.ImportDecisionRepository;
 import ru.beeline.staging.repository.PipelineRunRepository;
@@ -30,6 +31,10 @@ class StructurizrSequenceManualOperationsTest {
 
     private static final long RUN_ID = 501L;
     private static final String TYPE = "structurizr-sequence";
+    private static final String DRAFT = "{\"alias\":\"CHECKOUT\",\"branch\":\"design\",\"docId\":42,"
+            + "\"sequences\":[{\"uid\":\"checkout\",\"name\":\"checkout\",\"description\":null,\"calls\":["
+            + "{\"order\":0,\"type\":\"POST\",\"name\":\"/orders\",\"productAlias\":\"CHECKOUT\","
+            + "\"match\":{\"status\":\"matched\",\"connectionOperationId\":20},\"calls\":[]}]}]}";
 
     private PipelineRunRepository pipelineRunRepository;
     private PipelineExecutionService pipelineExecutionService;
@@ -37,6 +42,8 @@ class StructurizrSequenceManualOperationsTest {
     private StructurizrSequenceManualOperations handler;
     private ManualOperations manualOperations;
     private PipelineHitlService hitlService;
+    private UseCaseMappingService useCaseMappingService;
+    private PipelineRun run;
 
     @BeforeEach
     void setUp() {
@@ -47,14 +54,15 @@ class StructurizrSequenceManualOperationsTest {
         manualOperations = new ManualOperations(List.of(handler,
                 new E2ePlantUmlManualOperations(pipelineRunRepository, new ObjectMapper())));
         manualOperations.init();
+        useCaseMappingService = mock(UseCaseMappingService.class);
         hitlService = new PipelineHitlService(pipelineRunRepository, importDecisionRepository, pipelineExecutionService,
-                new SimpleMeterRegistry(), manualOperations, mock(UseCaseMappingService.class));
+                new SimpleMeterRegistry(), manualOperations, useCaseMappingService);
 
-        PipelineRun run = new PipelineRun();
+        run = new PipelineRun();
         run.setId(RUN_ID);
         run.setArtifactType(TYPE);
         run.setStatus("awaiting_review");
-        run.setDraftJson("{\"alias\":\"CHECKOUT\",\"docId\":42,\"diagrams\":[]}");
+        run.setDraftJson(DRAFT);
         when(pipelineRunRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
     }
 
@@ -64,6 +72,8 @@ class StructurizrSequenceManualOperationsTest {
         assertThat(manualOperations.reviewable(TYPE, RUN_ID)).isTrue();
         assertThat(manualOperations.pauseContext(TYPE, RUN_ID).path("alias").asText()).isEqualTo("CHECKOUT");
         assertThat(manualOperations.pauseContext(TYPE, RUN_ID).path("docId").asLong()).isEqualTo(42L);
+        assertThat(manualOperations.pauseContext(TYPE, RUN_ID).path("sequences").get(0).path("calls").get(0)
+                .path("match").path("connectionOperationId").asInt()).isEqualTo(20);
         assertThat(manualOperations.unmappedParts(TYPE, RUN_ID)).isEmpty();
     }
 
@@ -75,8 +85,40 @@ class StructurizrSequenceManualOperationsTest {
 
         assertThatThrownBy(() -> hitlService.decide(RUN_ID, request))
                 .isInstanceOf(PipelineRunBadRequestException.class)
-                .hasMessageContaining("только apply и decline");
+                .hasMessage("Для типа structurizr-sequence решения не принимаются: доступны только apply и decline");
         verifyNoInteractions(importDecisionRepository);
+        verify(pipelineRunRepository, never()).markReviewing(anyLong());
+        assertThat(run.getDraftJson()).isEqualTo(DRAFT);
+    }
+
+    @Test
+    @DisplayName("SFDM-4268: POST .../usecase-mappings — 400 для любого типа, connectionOperationId не меняется")
+    void rejectsUseCaseMappings() {
+        for (String type : List.of("map_existing", "planned", "product", "exists_unspecified", "develop",
+                "not_a_call")) {
+            UseCaseMappingRequest request = new UseCaseMappingRequest();
+            request.setType(type);
+            request.setOperationId("op-1");
+            assertThatThrownBy(() -> hitlService.mapUseCase(RUN_ID, request))
+                    .isInstanceOf(PipelineRunBadRequestException.class)
+                    .hasMessage("Сопоставления поддерживаются только для usecase: artifactType=structurizr-sequence");
+        }
+        verifyNoInteractions(useCaseMappingService);
+        verify(pipelineRunRepository, never()).markReviewing(anyLong());
+        verify(pipelineRunRepository, never()).saveDraftJson(anyLong(), anyString());
+        assertThat(run.getDraftJson()).isEqualTo(DRAFT);
+    }
+
+    @Test
+    @DisplayName("SFDM-4268: пустой или битый draft_json — result = null, пауза не снимается")
+    void emptyOrBrokenDraftGivesNull() {
+        run.setDraftJson("  ");
+        assertThat(manualOperations.pauseContext(TYPE, RUN_ID)).isNull();
+        assertThat(manualOperations.reviewable(TYPE, RUN_ID)).isTrue();
+
+        run.setDraftJson("{not json");
+        assertThat(manualOperations.pauseContext(TYPE, RUN_ID)).isNull();
+        assertThat(manualOperations.reviewable(TYPE, RUN_ID)).isTrue();
     }
 
     @Test

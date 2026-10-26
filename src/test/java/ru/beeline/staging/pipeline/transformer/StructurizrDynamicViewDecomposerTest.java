@@ -18,6 +18,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -64,6 +65,44 @@ class StructurizrDynamicViewDecomposerTest {
                                      {"id": "r1", "order": "3", "response": true}]},
                   {"key": "pay-only", "description": "", "elementId": "2",
                    "relationships": [{"id": "r2", "order": "1"}, {"id": "r3", "order": "2"}]}
+                ]
+              }
+            }
+            """;
+
+    /** Два вызова GET /a у разных родителей и UNKNOWN-вызов продукта PAY во второй диаграмме. */
+    private static final String REPEAT_WORKSPACE = """
+            {
+              "model": {
+                "properties": {"workspace_cmdb": "CHECKOUT"},
+                "people": [
+                  {"id": "1", "name": "Покупатель", "relationships": [
+                    {"id": "ra", "sourceId": "1", "destinationId": "3", "description": "GET /a"},
+                    {"id": "ru", "sourceId": "1", "destinationId": "6", "description": "Получает выписку"}
+                  ]}
+                ],
+                "softwareSystems": [
+                  {"id": "2", "name": "Checkout", "properties": {"cmdb": "CHECKOUT"},
+                   "containers": [
+                     {"id": "3", "name": "Checkout API", "properties": {"external_name": "checkout-api"},
+                      "relationships": [
+                        {"id": "rb", "sourceId": "3", "destinationId": "6", "description": "POST /b"},
+                        {"id": "rc", "sourceId": "3", "destinationId": "6", "description": "POST /c"}
+                      ]}
+                   ]},
+                  {"id": "5", "name": "Payments", "properties": {"cmdb": "PAY"},
+                   "containers": [
+                     {"id": "6", "name": "Pay API", "properties": {"external_name": "pay-api"}}
+                   ]}
+                ]
+              },
+              "views": {
+                "dynamicViews": [
+                  {"key": "repeat", "elementId": "2",
+                   "relationships": [{"id": "ra", "order": "1"}, {"id": "rb", "order": "2"},
+                                     {"id": "ra", "order": "3"}, {"id": "rc", "order": "4"}]},
+                  {"key": "unknown", "elementId": "2",
+                   "relationships": [{"id": "ru", "order": "1"}]}
                 ]
               }
             }
@@ -234,23 +273,149 @@ class StructurizrDynamicViewDecomposerTest {
     }
 
     @Test
-    @DisplayName("Контекст паузы: alias, docId и по каждой диаграмме key, name и методы с connectionOperationId")
-    void buildsPauseContext() throws Exception {
-        when(productServiceClient.searchMatchedOperations(anyList())).thenReturn(List.of(
-                match(100, "PAY", "/api/v1/pay", "POST")));
+    @DisplayName("SFDM-4268: две dynamic view — две sequence с uid, name, description и деревом вызовов")
+    void buildsOneSequencePerDynamicView() throws Exception {
+        when(productServiceClient.searchMatchedOperations(anyList())).thenReturn(List.of());
+
+        StructurizrSequencePauseContext context = decomposer.decompose(workspace(), "CHECKOUT", "design", 42L)
+                .pauseContext();
+
+        assertThat(context.alias()).isEqualTo("CHECKOUT");
+        assertThat(context.branch()).isEqualTo("design");
+        assertThat(context.docId()).isEqualTo(42L);
+        assertThat(context.sequences()).extracting(StructurizrSequencePauseContext.Sequence::uid,
+                        StructurizrSequencePauseContext.Sequence::name,
+                        StructurizrSequencePauseContext.Sequence::description)
+                .containsExactly(tuple("checkout", "Оформление заказа", "Оформление заказа"),
+                        tuple("pay-only", "pay-only", null));
+    }
+
+    @Test
+    @DisplayName("SFDM-4268: ребёнок стоит под вызовом, который был активной операцией вызывающего")
+    void childIsAttachedToTheActiveCallOfTheCaller() throws Exception {
+        when(productServiceClient.searchMatchedOperations(anyList())).thenReturn(List.of());
 
         StructurizrSequencePauseContext context = decomposer.decompose(workspace(), "CHECKOUT", 42L).pauseContext();
 
-        assertThat(context.alias()).isEqualTo("CHECKOUT");
-        assertThat(context.docId()).isEqualTo(42L);
-        assertThat(context.diagrams()).extracting(StructurizrSequencePauseContext.Diagram::key)
-                .containsExactly("checkout", "pay-only");
-        assertThat(context.diagrams().get(0).methods())
-                .extracting(StructurizrSequencePauseContext.Method::name,
-                        StructurizrSequencePauseContext.Method::connectionOperationId)
-                .containsExactly(org.assertj.core.groups.Tuple.tuple("/api/v1/cart", null),
-                        org.assertj.core.groups.Tuple.tuple("/api/v1/pay", 100));
-        assertThat(objectMapper.writeValueAsString(context)).contains("\"connectionOperationId\":null");
+        List<StructurizrSequencePauseContext.Call> roots = context.sequences().get(0).calls();
+        assertThat(roots).singleElement().satisfies(root -> {
+            assertThat(root.order()).isZero();
+            assertThat(root.type()).isEqualTo("GET");
+            assertThat(root.name()).isEqualTo("/api/v1/cart");
+            assertThat(root.productAlias()).isEqualTo("CHECKOUT");
+            assertThat(root.calls()).singleElement().satisfies(child -> {
+                assertThat(child.order()).isZero();
+                assertThat(child.type()).isEqualTo("POST");
+                assertThat(child.name()).isEqualTo("/api/v1/pay");
+                assertThat(child.productAlias()).isEqualTo("PAY");
+                assertThat(child.calls()).isEmpty();
+            });
+        });
+        // вызов системы без cmdb в operation_relations не попал — в дереве его тоже нет
+        assertThat(context.sequences().get(1).calls()).extracting(StructurizrSequencePauseContext.Call::name)
+                .containsExactly("/api/v1/pay");
+    }
+
+    @Test
+    @DisplayName("SFDM-4268: второй вызов того же метода — второй узел, детей первого он не забирает")
+    void repeatedCallIsASeparateNode() throws Exception {
+        when(productServiceClient.searchMatchedOperations(anyList())).thenReturn(List.of(
+                match(20, "CHECKOUT", "/a", "GET")));
+
+        StructurizrDynamicViewDecomposer.Result result = decomposer.decompose(
+                objectMapper.readTree(REPEAT_WORKSPACE), "CHECKOUT", 42L);
+
+        List<StructurizrSequencePauseContext.Call> roots = result.pauseContext().sequences().get(0).calls();
+        assertThat(roots).extracting(StructurizrSequencePauseContext.Call::name).containsExactly("/a", "/a");
+        assertThat(roots.get(0).calls()).extracting(StructurizrSequencePauseContext.Call::name)
+                .containsExactly("/b");
+        assertThat(roots.get(1).calls()).extracting(StructurizrSequencePauseContext.Call::name)
+                .containsExactly("/c");
+        assertThat(roots).extracting(call -> call.match().connectionOperationId()).containsExactly(20, 20);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<OperationMatchCandidate>> captor = ArgumentCaptor.forClass(List.class);
+        verify(productServiceClient, times(1)).searchMatchedOperations(captor.capture());
+        assertThat(captor.getValue()).extracting(OperationMatchCandidate::getMethodName)
+                .containsExactly("/a", "/b", "/c");
+    }
+
+    @Test
+    @DisplayName("SFDM-4268: одна строка поиска заполняет match, две строки дают not_found")
+    void matchIsFilledOnlyForSingleRow() throws Exception {
+        MatchedArchOperation pay = match(100, "PAY", "/api/v1/pay", "POST");
+        pay.getInterfaceObj().setName("Pay REST");
+        MatchedArchOperation.Ref container = new MatchedArchOperation.Ref();
+        container.setCode("pay-api");
+        container.setName("Pay API");
+        pay.setContainer(container);
+        MatchedArchOperation.ProductRef product = new MatchedArchOperation.ProductRef();
+        product.setAlias("PAY");
+        product.setName("Payments");
+        pay.setProduct(product);
+        when(productServiceClient.searchMatchedOperations(anyList())).thenReturn(List.of(
+                match(10, "CHECKOUT", "/api/v1/cart", "GET"),
+                match(11, "CHECKOUT", "/api/v1/cart", "GET"),
+                pay));
+
+        StructurizrDynamicViewDecomposer.Result result = decomposer.decompose(workspace(), "CHECKOUT", 42L);
+
+        StructurizrSequencePauseContext.Call cart = result.pauseContext().sequences().get(0).calls().get(0);
+        assertThat(cart.match()).isEqualTo(StructurizrSequencePauseContext.Match.of("not_found"));
+        assertThat(cart.calls().get(0).match()).isEqualTo(new StructurizrSequencePauseContext.Match("matched", 100,
+                "/api/v1/pay", "POST", "iface-100", "Pay REST", "pay-api", "Pay API", "PAY", "Payments"));
+        // тот же результат поиска копируется на узел второй sequence
+        assertThat(result.pauseContext().sequences().get(1).calls().get(0).match().connectionOperationId())
+                .isEqualTo(100);
+        // в снимке и в узле один и тот же connectionOperationId
+        assertThat(result.snapshot().getScenarios().get(0).getOperations())
+                .extracting(E2ESequenceSnapshot.OperationDraft::getName,
+                        E2ESequenceSnapshot.OperationDraft::getConnectionOperationId)
+                .containsExactlyInAnyOrder(tuple("/api/v1/cart", null), tuple("/api/v1/pay", 100));
+    }
+
+    @Test
+    @DisplayName("SFDM-4268: UNKNOWN даёт skipped и не входит в кандидаты поиска")
+    void unknownCallIsSkippedAndNotSearched() throws Exception {
+        when(productServiceClient.searchMatchedOperations(anyList())).thenReturn(List.of());
+
+        StructurizrDynamicViewDecomposer.Result result = decomposer.decompose(
+                objectMapper.readTree(REPEAT_WORKSPACE), "CHECKOUT", 42L);
+
+        StructurizrSequencePauseContext.Call unknown = result.pauseContext().sequences().get(1).calls().get(0);
+        assertThat(unknown.type()).isEqualTo("UNKNOWN");
+        assertThat(unknown.productAlias()).isEqualTo("PAY");
+        assertThat(unknown.match()).isEqualTo(StructurizrSequencePauseContext.Match.of("skipped"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<OperationMatchCandidate>> captor = ArgumentCaptor.forClass(List.class);
+        verify(productServiceClient).searchMatchedOperations(captor.capture());
+        assertThat(captor.getValue()).extracting(OperationMatchCandidate::getMethodType).doesNotContain("UNKNOWN");
+    }
+
+    @Test
+    @DisplayName("SFDM-4268: в JSON контекста match и пустые поля выводятся с null, плоского methods нет")
+    void serializesNullsExplicitly() throws Exception {
+        when(productServiceClient.searchMatchedOperations(anyList())).thenReturn(List.of());
+        StructurizrSequencePauseContext context = decomposer.decompose(workspace(), "CHECKOUT", 42L).pauseContext();
+
+        ObjectMapper nonNull = new ObjectMapper()
+                .setSerializationInclusion(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL);
+        JsonNode json = nonNull.readTree(nonNull.writeValueAsString(context));
+
+        assertThat(json.has("branch")).isTrue();
+        assertThat(json.has("diagrams")).isFalse();
+        JsonNode payOnly = json.path("sequences").get(1);
+        assertThat(payOnly.has("description")).isTrue();
+        assertThat(payOnly.get("description").isNull()).isTrue();
+        JsonNode match = payOnly.path("calls").get(0).path("match");
+        assertThat(match.path("status").asText()).isEqualTo("not_found");
+        for (String field : List.of("connectionOperationId", "operationName", "operationType", "interfaceCode",
+                "interfaceName", "containerCode", "containerName", "productAlias", "productName")) {
+            assertThat(match.has(field)).as(field).isTrue();
+            assertThat(match.get(field).isNull()).as(field).isTrue();
+        }
+        assertThat(payOnly.path("calls").get(0).path("calls").isArray()).isTrue();
     }
 
     private JsonNode workspace() throws Exception {
