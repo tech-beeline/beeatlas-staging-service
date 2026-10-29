@@ -42,7 +42,7 @@ staging:
   dashboard:
     base-url: ${INTEGRATION_DASHBOARD_SERVER_URL:}
   architect-graph:
-    base-url: ${INTEGRATION_ARCHITECT_GRAPH_SERVER_URL:}
+    base-url: ${INTEGRATION_GRAPH_SERVER_URL:}
   capability:
     base-url: ${INTEGRATION_CAPABILITY_SERVER_URL:}
   techradar:
