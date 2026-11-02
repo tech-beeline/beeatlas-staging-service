@@ -7,528 +7,698 @@ package ru.beeline.staging.pipeline.transformer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import ru.beeline.staging.client.ProductServiceClient;
+import ru.beeline.staging.dto.e2e.StructurizrSequencePauseContext;
 import ru.beeline.staging.dto.notice.ArtifactNotice;
-import ru.beeline.staging.pipeline.transformer.StructurizrSequenceSnapshot.ContainerDraft;
-import ru.beeline.staging.pipeline.transformer.StructurizrSequenceSnapshot.InterfaceDraft;
-import ru.beeline.staging.pipeline.transformer.StructurizrSequenceSnapshot.OperationDraft;
-import ru.beeline.staging.pipeline.transformer.StructurizrSequenceSnapshot.OperationRelationDraft;
-import ru.beeline.staging.pipeline.transformer.StructurizrSequenceSnapshot.ProductDraft;
-import ru.beeline.staging.pipeline.transformer.StructurizrSequenceSnapshot.SequenceDraft;
-import ru.beeline.staging.pipeline.transformer.StructurizrSequenceSnapshot.SequenceRelationDraft;
-import ru.beeline.staging.pipeline.transformer.StructurizrSequenceSnapshot.TechCapabilityDraft;
+import ru.beeline.staging.e2e.OperationCall;
+import ru.beeline.staging.pipeline.structurizr.StructurizrParsingUtils;
+import ru.beeline.staging.product.dto.search.MatchedArchOperation;
+import ru.beeline.staging.product.dto.search.OperationMatchCandidate;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
-import ru.beeline.staging.pipeline.structurizr.StructurizrParsingUtils;
-import ru.beeline.staging.pipeline.structurizr.StructurizrParsingUtils.IndexedNode;
-
-import static ru.beeline.staging.pipeline.structurizr.StructurizrParsingUtils.canonicalOperationKey;
 import static ru.beeline.staging.pipeline.structurizr.StructurizrParsingUtils.firstNonBlank;
-import static ru.beeline.staging.pipeline.structurizr.StructurizrParsingUtils.httpMethodOf;
-import static ru.beeline.staging.pipeline.structurizr.StructurizrParsingUtils.normalizeForUid;
 import static ru.beeline.staging.pipeline.structurizr.StructurizrParsingUtils.parseSlaProperties;
 import static ru.beeline.staging.pipeline.structurizr.StructurizrParsingUtils.textOrNull;
-import static ru.beeline.staging.pipeline.structurizr.StructurizrParsingUtils.workspaceCmdb;
 
+/**
+ * SFDM-4236: разбирает dynamic view целевой системы workspace Structurizr в модель e2e —
+ * по одному E2ESequenceSnapshot на диаграмму, как у Sparx и PlantUML.
+ *
+ * <p>Каждый метод диаграммы сопоставляется с product.operation тем же поиском, что у use-case и e2e-plantuml
+ * (POST /api/v1/operation/search-matched), одним вызовом на весь набор кандидатов. Ровно одна найденная
+ * операция — её id в connectionOperationId; notFound, пустой ответ или больше одной строки — null.
+ * Недоступный поиск — ошибка transformer, снимок не пишется.</p>
+ *
+ * <p>SFDM-4268: контекст паузы — все sequence прогона и дерево вызовов каждой, собранное тем же проходом,
+ * что пишет operation_relations. В узле — match с результатом того же поиска: matched, not_found или skipped.</p>
+ */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class StructurizrDynamicViewDecomposer {
 
-    private final ObjectMapper objectMapper;
+    public static final String EXCLUDE = "structurizr_sequence.transform.exclude";
+    public static final String SEARCH_UNAVAILABLE = "structurizr_sequence.transform.search_matched_unavailable";
+    public static final String AMBIGUOUS_MATCH = "structurizr_sequence.transform.operation_match_ambiguous";
+    public static final String NOT_IN_LANDSCAPE = "structurizr_sequence.transform.operation_not_in_landscape";
+    public static final String UNKNOWN_REQUEST = "structurizr_sequence.transform.unknown_request";
+    public static final String NO_SCENARIOS = "structurizr_sequence.transform.no_scenarios";
+    public static final String VIEW_SKIPPED = "structurizr_sequence.transform.dynamic_view_skipped";
 
-    public record Result(StructurizrSequenceSnapshot snapshot, List<ArtifactNotice> notices) {}
+    private static final String UNKNOWN_TYPE = OperationCall.UNKNOWN_TYPE;
+    private static final String DEFAULT_PROTOCOL = "UNKNOWN";
 
-    private record RelationshipInfo(String sourceId, String destinationId, String description) {}
-    private record ContainerRef(JsonNode node, String pointer) {}
+    private final ProductServiceClient productServiceClient;
+    private final ObjectMapper         objectMapper;
 
-    public Result decompose(JsonNode root, String artifactUid) {
+    /**
+     * @param snapshot     снимки диаграмм или null, если снимок писать нельзя (есть ошибка)
+     * @param pauseContext контекст паузы или null вместе со снимком
+     */
+    public record Result(StructurizrE2eSnapshot snapshot, List<ArtifactNotice> notices,
+                         StructurizrSequencePauseContext pauseContext) {
+    }
+
+    enum Kind { PERSON, SYSTEM, CONTAINER, COMPONENT }
+
+    record Element(String id, Kind kind, String productCode, String productName,
+                   String containerUid, String containerName, String pointer) {
+    }
+
+    record ApiOperation(String interfaceCode, String interfaceName, String protocol, String containerUid,
+                        String containerName, Double rps, Double latency, Double errorRate, String pointer) {
+    }
+
+    private record Relationship(String sourceId, String destinationId, String description) {
+    }
+
+    private record View(int index, String key, String name, String description, JsonNode node) {
+
+        String pointer() {
+            return "/views/dynamicViews/" + index;
+        }
+    }
+
+    private record Call(View view, int relationshipIndex, String callerId, String receiverId, Element receiver,
+                        String type, String name, String label) {
+
+        String pointer() {
+            return view.pointer() + "/relationships/" + relationshipIndex;
+        }
+
+        boolean unknown() {
+            return UNKNOWN_TYPE.equals(type);
+        }
+    }
+
+    private record Match(Integer operationId, Integer interfaceId, Map<String, Object> attributes,
+                         StructurizrSequencePauseContext.Match view) {
+    }
+
+    public Result decompose(JsonNode root, String artifactUid, Long docId) {
+        return decompose(root, artifactUid, null, docId);
+    }
+
+    public Result decompose(JsonNode root, String artifactUid, String branch, Long docId) {
         List<ArtifactNotice> notices = new ArrayList<>();
-        StructurizrSequenceSnapshot snapshot = new StructurizrSequenceSnapshot();
 
-        String cmdb = workspaceCmdb(root);
-        if (cmdb == null || cmdb.isBlank()) {
-            notices.add(error("extract.cmdb_missing", "model.properties.workspace_cmdb is missing", "/model/properties/workspace_cmdb"));
-            return new Result(snapshot, notices);
+        String cmdb = StructurizrParsingUtils.workspaceCmdb(root);
+        StructurizrParsingUtils.IndexedNode target = cmdb == null ? null
+                : StructurizrParsingUtils.targetSoftwareSystemEntry(root, cmdb);
+        if (target == null) {
+            notices.add(notice(NO_SCENARIOS, "error", Map.of("artifactUid", artifactUid,
+                    "reason", "В workspace нет целевой системы " + cmdb)));
+            return new Result(null, notices, null);
+        }
+        String targetSystemId = textOrNull(target.node(), "id");
+
+        Map<String, Element> elements = indexElements(root.path("model"), cmdb, targetSystemId);
+        Map<String, ApiOperation> apiByContainerKey = new HashMap<>();
+        Map<String, List<ApiOperation>> apiByProductKey = new HashMap<>();
+        indexApiOperations(root.path("model"), elements, apiByContainerKey, apiByProductKey);
+        Map<String, Relationship> relationships = indexRelationships(root.path("model"));
+
+        List<View> views = targetViews(root, targetSystemId, notices);
+        Map<View, List<Call>> callsByView = new LinkedHashMap<>();
+        for (View view : views) {
+            callsByView.put(view, collectCalls(view, relationships, elements, notices));
         }
 
-        IndexedNode targetEntry = StructurizrParsingUtils.targetSoftwareSystemEntry(root, cmdb);
-        if (targetEntry == null) {
-            notices.add(error("extract.target_system_missing", "No softwareSystem with identifier=" + cmdb, "/model/softwareSystems"));
-            return new Result(snapshot, notices);
-        }
-        JsonNode targetSystem = targetEntry.node();
-        String systemPointer = "/model/softwareSystems/" + targetEntry.index();
-
-        snapshot.setProduct(extractProduct(root, targetSystem, cmdb, notices));
-
-        Map<String, ContainerRef> containerRefsByUid = new LinkedHashMap<>();
-        extractContainers(targetSystem, systemPointer, cmdb, snapshot, containerRefsByUid, notices);
-
-        Map<String, TechCapabilityDraft> tcByUid = new LinkedHashMap<>();
-        extractTechCapabilities(containerRefsByUid, cmdb, snapshot, tcByUid, notices);
-
-        Map<String, String> operationUidByCanonicalKey = new LinkedHashMap<>();
-        extractInterfacesAndOperations(containerRefsByUid, cmdb, tcByUid, snapshot, operationUidByCanonicalKey, notices);
-
-        Map<String, RelationshipInfo> relationshipsById = new LinkedHashMap<>();
-        indexModel(root.path("model"), relationshipsById);
-
-        String targetSystemId = textOrNull(targetSystem, "id");
-        extractSequences(root, targetSystemId, cmdb, tcByUid, operationUidByCanonicalKey, relationshipsById, snapshot, notices);
-
-        return new Result(snapshot, notices);
-    }
-
-    private ProductDraft extractProduct(JsonNode root, JsonNode targetSystem, String cmdb, List<ArtifactNotice> notices) {
-        ProductDraft product = new ProductDraft();
-        product.setUid(cmdb);
-        product.setExtUid(cmdb);
-        product.setContext("/model/properties/workspace_cmdb");
-
-        String name = textOrNull(targetSystem, "name");
-        if (name == null) notices.add(error("extract.product_missing_name", "Target softwareSystem has no name", "/model/softwareSystems"));
-        product.setName(name);
-
-        String description = textOrNull(targetSystem, "description");
-        if (description == null) notices.add(info("extract.description_missing", "Product description is missing", "/model/softwareSystems"));
-        product.setDescription(description);
-
-        String author = textOrNull(root.path("model").path("properties"), "architect");
-        if (author == null) notices.add(warning("extract.author_missing", "model.properties.architect is missing", "/model/properties/architect"));
-        product.setAuthor(author);
-        return product;
-    }
-
-    private void extractContainers(JsonNode targetSystem, String systemPointer, String cmdb, StructurizrSequenceSnapshot snapshot,
-                                    Map<String, ContainerRef> containerRefsByUid, List<ArtifactNotice> notices) {
-        JsonNode containers = targetSystem.path("containers");
-        if (!containers.isArray() || containers.isEmpty()) {
-            notices.add(warning("extract.containers_missing", "No containers on target softwareSystem", systemPointer));
-            return;
-        }
-
-        int idx = 0;
-        for (JsonNode container : containers) {
-            String pointer = systemPointer + "/containers/" + idx;
-            idx++;
-
-            String uid = textOrNull(container.path("properties"), "external_name");
-            if (uid == null || uid.isBlank()) {
-                notices.add(error("extract.container_external_name_missing", "Container has no properties.external_name", pointer));
-                continue;
-            }
-            String name = textOrNull(container, "name");
-            if (name == null || name.isBlank()) {
-                notices.add(error("extract.container_missing_name", "Container '" + uid + "' has no name", pointer));
-                continue;
-            }
-
-            String technology = textOrNull(container, "technology");
-            if (technology == null) notices.add(warning("extract.container_missing_technology", "Container '" + uid + "' has no technology", pointer));
-
-            String description = textOrNull(container, "description");
-            if (description == null) notices.add(info("extract.container_description_missing", "Container '" + uid + "' has no description", pointer));
-
-            String version = textOrNull(container.path("properties"), "version");
-            if (version == null) notices.add(info("extract.container_version_missing", "Container '" + uid + "' has no properties.version", pointer));
-
-            ContainerDraft draft = new ContainerDraft();
-            draft.setUid(uid);
-            draft.setExtUid(uid);
-            draft.setName(name);
-            draft.setVersion(version);
-            draft.setDescription(description);
-            draft.setTechnology(technology);
-            draft.setContext(pointer);
-            snapshot.getContainers().add(draft);
-            containerRefsByUid.put(uid, new ContainerRef(container, pointer));
-        }
-    }
-
-    private void extractTechCapabilities(Map<String, ContainerRef> containerRefsByUid, String cmdb,
-                                          StructurizrSequenceSnapshot snapshot, Map<String, TechCapabilityDraft> tcByUid,
-                                          List<ArtifactNotice> notices) {
-        boolean anyFound = false;
-        for (ContainerRef containerRef : containerRefsByUid.values()) {
-            int idx = 0;
-            for (JsonNode component : containerRef.node().path("components")) {
-                if (!"capability".equals(textOrNull(component, "type"))) continue;
-                anyFound = true;
-                String pointer = containerRef.pointer() + "/components/" + idx;
-                idx++;
-
-                String code = textOrNull(component.path("properties"), "code");
-                if (code == null || code.isBlank()) {
-                    notices.add(error("extract.tc_code_missing", "Capability component has no properties.code", pointer));
-                    continue;
-                }
-                String name = textOrNull(component, "name");
-                if (name == null || name.isBlank()) {
-                    notices.add(error("extract.tc_missing_name", "Capability '" + code + "' has no name", pointer));
-                    continue;
-                }
-                if (textOrNull(component.path("properties"), "parents") == null) {
-                    notices.add(warning("extract.tc_parents_missing", "Capability '" + code + "' has no properties.parents", pointer));
-                }
-                String description = textOrNull(component, "description");
-                if (description == null) notices.add(info("extract.tc_description_missing", "Capability '" + code + "' has no description", pointer));
-
-                String uid = cmdb + "." + code;
-                TechCapabilityDraft draft = new TechCapabilityDraft();
-                draft.setUid(uid);
-                draft.setExtUid(uid);
-                draft.setName(name);
-                draft.setDescription(description);
-                draft.setContext(pointer);
-                snapshot.getTechCapabilities().add(draft);
-                tcByUid.put(uid, draft);
-            }
-        }
-        if (!anyFound) {
-            notices.add(warning("extract.tc_missing", "No type=capability components found", "/model/softwareSystems"));
-        }
-    }
-
-    private void extractInterfacesAndOperations(Map<String, ContainerRef> containerRefsByUid, String cmdb,
-                                                 Map<String, TechCapabilityDraft> tcByUid,
-                                                 StructurizrSequenceSnapshot snapshot,
-                                                 Map<String, String> operationUidByCanonicalKey,
-                                                 List<ArtifactNotice> notices) {
-        boolean anyInterfaceFound = false;
-        for (Map.Entry<String, ContainerRef> entry : containerRefsByUid.entrySet()) {
-            String containerUid = entry.getKey();
-            int idx = 0;
-            for (JsonNode component : entry.getValue().node().path("components")) {
-                if (!"api".equals(textOrNull(component, "type"))) continue;
-                anyInterfaceFound = true;
-                String pointer = entry.getValue().pointer() + "/components/" + idx;
-                idx++;
-
-                JsonNode properties = component.path("properties");
-                String ifaceUid = textOrNull(properties, "external_name");
-                if (ifaceUid == null || ifaceUid.isBlank()) {
-                    notices.add(error("extract.interface_external_name_missing", "API component has no properties.external_name", pointer));
-                    continue;
-                }
-                String name = textOrNull(component, "name");
-                if (name == null || name.isBlank()) {
-                    notices.add(error("extract.interface_missing_name", "Interface '" + ifaceUid + "' has no name", pointer));
-                    continue;
-                }
-
-                String protocol = textOrNull(properties, "protocol");
-                if (protocol == null) {
-                    protocol = "REST";
-                    notices.add(info("extract.interface_protocol_default", "Interface '" + ifaceUid + "' has no properties.protocol, defaulting to REST", pointer));
-                }
-                String specLink = textOrNull(properties, "api_url");
-                if (specLink == null) notices.add(warning("extract.interface_spec_link_missing", "Interface '" + ifaceUid + "' has no properties.api_url", pointer));
-
-                String version = textOrNull(properties, "version");
-                if (version == null) notices.add(warning("extract.interface_version_missing", "Interface '" + ifaceUid + "' has no properties.version", pointer));
-
-                String description = textOrNull(component, "description");
-                if (description == null) notices.add(info("extract.interface_description_missing", "Interface '" + ifaceUid + "' has no description", pointer));
-
-                InterfaceDraft iface = new InterfaceDraft();
-                iface.setUid(ifaceUid);
-                iface.setExtUid(ifaceUid);
-                iface.setName(name);
-                iface.setProtocol(protocol);
-                iface.setSpecLink(specLink);
-                iface.setVersion(version);
-                iface.setDescription(description);
-                iface.setContainerUid(containerUid);
-                iface.setContext(pointer);
-                snapshot.getInterfaces().add(iface);
-
-                extractOperations(properties, ifaceUid, cmdb, tcByUid, snapshot, operationUidByCanonicalKey, pointer, notices);
-            }
-        }
-        if (!anyInterfaceFound) {
-            notices.add(warning("extract.interfaces_missing", "No type=api components found", "/model/softwareSystems"));
-        }
-    }
-
-    private void extractOperations(JsonNode interfaceProperties, String interfaceUid, String cmdb,
-                                    Map<String, TechCapabilityDraft> tcByUid, StructurizrSequenceSnapshot snapshot,
-                                    Map<String, String> operationUidByCanonicalKey, String interfacePointer,
-                                    List<ArtifactNotice> notices) {
-        boolean anyOperation = false;
-        java.util.Iterator<Map.Entry<String, JsonNode>> fields = interfaceProperties.fields();
-        while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> field = fields.next();
-            String operationName = field.getKey();
-            if (StructurizrParsingUtils.RESERVED_INTERFACE_PROPERTY_KEYS.contains(operationName.toLowerCase())) continue;
-            if (operationName.isBlank()) {
-                notices.add(error("extract.operation_name_missing", "Empty operation property key on interface " + interfaceUid, interfacePointer));
-                continue;
-            }
-            anyOperation = true;
-            String pointer = interfacePointer + "/properties/" + operationName;
-
-            String type = httpMethodOf(operationName);
-            if (type == null) notices.add(warning("extract.operation_type_unknown", "Could not extract HTTP method from '" + operationName + "'", pointer));
-
-            Map<String, String> sla = parseSlaProperties(field.getValue().isTextual() ? field.getValue().asText() : null);
-            if (field.getValue().isTextual() && !field.getValue().asText().isBlank() && sla.isEmpty()) {
-                notices.add(warning("extract.operation_sla_parse_error", "Could not parse SLA value for '" + operationName + "'", pointer));
-            }
-
-            Double rps = parseNumeric(sla.get("RPS"), operationName, "RPS", pointer, notices);
-            if (!sla.containsKey("RPS")) notices.add(info("extract.operation_rps_missing", "No RPS for '" + operationName + "'", pointer));
-
-            Double latency = parseNumeric(sla.get("LATENCY"), operationName, "LATENCY", pointer, notices);
-            if (!sla.containsKey("LATENCY")) notices.add(info("extract.operation_latency_missing", "No LATENCY for '" + operationName + "'", pointer));
-
-            Double errorRate = parseNumeric(sla.get("ERROR_RATE"), operationName, "ERROR_RATE", pointer, notices);
-            if (!sla.containsKey("ERROR_RATE")) notices.add(info("extract.operation_error_rate_missing", "No ERROR_RATE for '" + operationName + "'", pointer));
-
-            String tcRef = sla.get("TC");
-            String tcUid = null;
-            if (tcRef != null && !tcRef.isBlank()) {
-                tcUid = tcRef.contains(".") ? tcRef : cmdb + "." + tcRef;
-                if (!tcByUid.containsKey(tcUid)) {
-                    notices.add(warning("extract.operation_tc_not_found", "TC '" + tcUid + "' referenced by operation '" + operationName + "' not found", pointer));
-                    tcUid = null;
-                }
-            }
-
-            String uid = interfaceUid + "_" + normalizeForUid(operationName);
-            OperationDraft operation = new OperationDraft();
-            operation.setUid(uid);
-            operation.setExtUid(uid);
-            operation.setName(operationName);
-            operation.setType(type);
-            operation.setRps(rps);
-            operation.setLatency(latency);
-            operation.setErrorRate(errorRate);
-            operation.setInterfaceUid(interfaceUid);
-            operation.setTechCapabilityUid(tcUid);
-            operation.setContext(pointer);
-            snapshot.getOperations().add(operation);
-            operationUidByCanonicalKey.put(canonicalOperationKey(operationName), uid);
-        }
-        if (!anyOperation) {
-            notices.add(warning("extract.operations_missing", "No operation properties on interface " + interfaceUid, interfacePointer));
-        }
-    }
-
-    private Double parseNumeric(String rawValue, String operationName, String key, String pointer, List<ArtifactNotice> notices) {
-        if (rawValue == null || rawValue.isBlank()) return null;
+        Map<String, Match> matchByKey;
         try {
-            return Double.parseDouble(rawValue);
-        } catch (NumberFormatException e) {
-            notices.add(warning("extract.operation_sla_parse_error", "Non-numeric " + key + " value '" + rawValue + "' for '" + operationName + "'", pointer));
-            return null;
+            matchByKey = searchMatches(callsByView, notices);
+        } catch (RuntimeException e) {
+            notices.add(notice(SEARCH_UNAVAILABLE, "error", Map.of("artifactUid", artifactUid,
+                    "reason", String.valueOf(e.getMessage()))));
+            return new Result(null, notices, null);
         }
+
+        StructurizrE2eSnapshot snapshot = new StructurizrE2eSnapshot();
+        List<StructurizrSequencePauseContext.Sequence> sequences = new ArrayList<>();
+        for (Map.Entry<View, List<Call>> entry : callsByView.entrySet()) {
+            View view = entry.getKey();
+            List<StructurizrSequencePauseContext.Call> roots = new ArrayList<>();
+            snapshot.getScenarios().add(buildScenario(view, entry.getValue(), apiByContainerKey, apiByProductKey,
+                    matchByKey, roots, notices));
+            String description = view.description() == null || view.description().isBlank()
+                    ? null : view.description();
+            sequences.add(new StructurizrSequencePauseContext.Sequence(view.key(), view.name(), description, roots));
+        }
+
+        if (snapshot.getScenarios().isEmpty()) {
+            notices.add(notice(NO_SCENARIOS, "error", Map.of("artifactUid", artifactUid,
+                    "reason", "Нет ни одной dynamic view системы " + cmdb + " с ключом")));
+            return new Result(null, notices, null);
+        }
+        return new Result(snapshot, notices,
+                new StructurizrSequencePauseContext(artifactUid, branch, docId, sequences));
     }
 
-    private void extractSequences(JsonNode root, String targetSystemId, String cmdb,
-                                   Map<String, TechCapabilityDraft> tcByUid, Map<String, String> operationUidByCanonicalKey,
-                                   Map<String, RelationshipInfo> relationshipsById, StructurizrSequenceSnapshot snapshot,
-                                   List<ArtifactNotice> notices) {
-        List<JsonNode> dynamicViews = new ArrayList<>();
-        for (JsonNode view : root.path("views").path("dynamicViews")) {
-            String elementId = textOrNull(view, "elementId");
-            if (targetSystemId != null && targetSystemId.equals(elementId)) dynamicViews.add(view);
-        }
-        if (dynamicViews.isEmpty()) {
-            notices.add(warning("extract.sequences_missing", "No dynamicViews for target softwareSystem", "/views/dynamicViews"));
-            return;
-        }
+    // ---------------------------------------------------------------- model indexes
 
-        int viewIdx = 0;
-        for (JsonNode dynamicView : dynamicViews) {
-            String pointer = "/views/dynamicViews/" + viewIdx;
-            viewIdx++;
-
-            String key = textOrNull(dynamicView, "key");
-            if (key == null || key.isBlank()) {
-                notices.add(warning("extract.sequence_key_missing", "dynamicView has no key", pointer));
-                continue;
-            }
-
-            String description = textOrNull(dynamicView, "description");
-            if (description == null) notices.add(info("extract.sequence_description_missing", "Sequence '" + key + "' has no description", pointer));
-            String name = firstNonBlank(description, key);
-
-            String tcUid = key.contains(".") ? key : cmdb + "." + key;
-            if (!tcByUid.containsKey(tcUid)) {
-                notices.add(warning("extract.sequence_tc_not_found", "TC for sequence key '" + key + "' not found", pointer));
-                tcUid = null;
-            }
-
-            SequenceDraft sequence = new SequenceDraft();
-            sequence.setUid(key);
-            sequence.setExtUid(key);
-            sequence.setName(name);
-            sequence.setDescription(description);
-            sequence.setTechCapabilityUid(tcUid);
-            sequence.setContext(pointer);
-            snapshot.getSequences().add(sequence);
-
-            extractRelations(dynamicView, key, pointer, relationshipsById, operationUidByCanonicalKey, snapshot, notices);
-        }
-    }
-
-    private void extractRelations(JsonNode dynamicView, String sequenceKey, String viewPointer,
-                                   Map<String, RelationshipInfo> relationshipsById,
-                                   Map<String, String> operationUidByCanonicalKey,
-                                   StructurizrSequenceSnapshot snapshot, List<ArtifactNotice> notices) {
-        List<JsonNode> steps = new ArrayList<>();
-        dynamicView.path("relationships").forEach(steps::add);
-        if (steps.isEmpty()) {
-            notices.add(warning("extract.sequence_relations_missing", "dynamicView '" + sequenceKey + "' has no relationships", viewPointer));
-            return;
-        }
-        steps.sort((a, b) -> Integer.compare(orderOf(a), orderOf(b)));
-
-        String firstStepId = textOrNull(steps.get(0), "id");
-        RelationshipInfo firstRelInfo = firstStepId != null ? relationshipsById.get(firstStepId) : null;
-        String initiatorId = firstRelInfo != null ? firstRelInfo.sourceId() : null;
-
-        Map<String, String> lastOperationUidByElementId = new HashMap<>();
-
-        int relIdx = 0;
-        for (JsonNode step : steps) {
-            String stepPointer = viewPointer + "/relationships/" + relIdx;
-            relIdx++;
-
-            if (step.path("response").asBoolean(false)) continue;
-
-            String stepId = textOrNull(step, "id");
-            RelationshipInfo relInfo = stepId != null ? relationshipsById.get(stepId) : null;
-            if (relInfo == null) {
-                notices.add(warning("extract.sequence_relation_operation_not_found", "relationship id '" + stepId + "' not found in model", stepPointer));
-                continue;
-            }
-
-            String rawDescription = firstNonBlank(textOrNull(step, "description"), relInfo.description());
-            String canonicalKey = canonicalOperationKey(rawDescription);
-            String calleeOperationUid = canonicalKey != null ? operationUidByCanonicalKey.get(canonicalKey) : null;
-            if (calleeOperationUid == null) {
-                notices.add(warning("extract.sequence_relation_operation_not_found",
-                        "No operation matches relationship description '" + rawDescription + "'", stepPointer));
-            }
-
-            Integer order = orderOf(step);
-            if (order <= 0) notices.add(warning("extract.sequence_relation_invalid_order", "relationship has no valid order", stepPointer));
-
-            String callerId = relInfo.sourceId();
-            String calleeId = relInfo.destinationId();
-
-            if (initiatorId != null && initiatorId.equals(callerId)) {
-                SequenceRelationDraft relation = new SequenceRelationDraft();
-                relation.setSequenceUid(sequenceKey);
-                relation.setOperationUid(calleeOperationUid);
-                relation.setCallOrder(order);
-                relation.setContext(stepPointer);
-                snapshot.getSequenceRelations().add(relation);
-            } else {
-                String callerOperationUid = callerId != null ? lastOperationUidByElementId.get(callerId) : null;
-                if (callerOperationUid == null) {
-                    notices.add(warning("extract.operation_relation_caller_not_found", "Could not resolve caller operation for relationship", stepPointer));
-                }
-                if (calleeOperationUid != null) {
-                    OperationRelationDraft relation = new OperationRelationDraft();
-                    relation.setOperationUid(callerOperationUid);
-                    relation.setRelatedOperationUid(calleeOperationUid);
-                    relation.setCallOrder(order);
-                    relation.setContext(stepPointer);
-                    snapshot.getOperationRelations().add(relation);
-                } else {
-                    notices.add(warning("extract.operation_relation_callee_not_found", "Could not resolve callee operation for relationship", stepPointer));
-                }
-            }
-
-            if (calleeId != null && calleeOperationUid != null) {
-                lastOperationUidByElementId.put(calleeId, calleeOperationUid);
-            }
-        }
-    }
-
-    private void indexModel(JsonNode model, Map<String, RelationshipInfo> relationshipsById) {
+    private Map<String, Element> indexElements(JsonNode model, String cmdb, String targetSystemId) {
+        Map<String, Element> elements = new HashMap<>();
+        int personIdx = 0;
         for (JsonNode person : model.path("people")) {
-            indexElement(person, relationshipsById);
+            String id = textOrNull(person, "id");
+            if (id != null) {
+                elements.put(id, new Element(id, Kind.PERSON, null, textOrNull(person, "name"), null, null,
+                        "/model/people/" + personIdx));
+            }
+            personIdx++;
+        }
+        int systemIdx = 0;
+        for (JsonNode system : model.path("softwareSystems")) {
+            String systemPointer = "/model/softwareSystems/" + systemIdx;
+            systemIdx++;
+            String systemId = textOrNull(system, "id");
+            String productCode = systemId != null && systemId.equals(targetSystemId) ? cmdb : productCodeOf(system);
+            String productName = firstNonBlank(textOrNull(system, "name"), productCode);
+            if (systemId != null) {
+                elements.put(systemId, new Element(systemId, Kind.SYSTEM, productCode, productName, null, null,
+                        systemPointer));
+            }
+            int containerIdx = 0;
+            for (JsonNode container : system.path("containers")) {
+                String containerPointer = systemPointer + "/containers/" + containerIdx;
+                containerIdx++;
+                String containerId = textOrNull(container, "id");
+                String containerName = textOrNull(container, "name");
+                String containerUid = firstNonBlank(textOrNull(container.path("properties"), "external_name"),
+                        containerName, containerId);
+                if (containerId != null) {
+                    elements.put(containerId, new Element(containerId, Kind.CONTAINER, productCode, productName,
+                            containerUid, firstNonBlank(containerName, containerUid), containerPointer));
+                }
+                int componentIdx = 0;
+                for (JsonNode component : container.path("components")) {
+                    String componentId = textOrNull(component, "id");
+                    if (componentId != null) {
+                        elements.put(componentId, new Element(componentId, Kind.COMPONENT, productCode, productName,
+                                containerUid, firstNonBlank(containerName, containerUid),
+                                containerPointer + "/components/" + componentIdx));
+                    }
+                    componentIdx++;
+                }
+            }
+        }
+        return elements;
+    }
+
+    private static String productCodeOf(JsonNode system) {
+        JsonNode properties = system.path("properties");
+        String code = firstNonBlank(textOrNull(properties, "cmdb"), textOrNull(properties, "structurizr.dsl.identifier"));
+        return code == null ? null : code.trim();
+    }
+
+    private void indexApiOperations(JsonNode model, Map<String, Element> elements,
+                                    Map<String, ApiOperation> apiByContainerKey,
+                                    Map<String, List<ApiOperation>> apiByProductKey) {
+        for (JsonNode system : model.path("softwareSystems")) {
+            for (JsonNode container : system.path("containers")) {
+                Element containerElement = elements.get(textOrNull(container, "id"));
+                if (containerElement == null || containerElement.productCode() == null) {
+                    continue;
+                }
+                for (JsonNode component : container.path("components")) {
+                    if (!"api".equals(textOrNull(component, "type"))) {
+                        continue;
+                    }
+                    Element componentElement = elements.get(textOrNull(component, "id"));
+                    JsonNode properties = component.path("properties");
+                    String interfaceCode = textOrNull(properties, "external_name");
+                    if (interfaceCode == null || interfaceCode.isBlank()) {
+                        continue;
+                    }
+                    String protocol = firstNonBlank(textOrNull(properties, "protocol"), "REST");
+                    String interfaceName = firstNonBlank(textOrNull(component, "name"), interfaceCode);
+                    Iterator<Map.Entry<String, JsonNode>> fields = properties.fields();
+                    while (fields.hasNext()) {
+                        Map.Entry<String, JsonNode> field = fields.next();
+                        if (StructurizrParsingUtils.RESERVED_INTERFACE_PROPERTY_KEYS
+                                .contains(field.getKey().toLowerCase(Locale.ROOT))) {
+                            continue;
+                        }
+                        OperationCall call = OperationCall.parse(field.getKey());
+                        if (call.unknown()) {
+                            continue;
+                        }
+                        Map<String, String> sla = parseSlaProperties(field.getValue().isTextual()
+                                ? field.getValue().asText() : null);
+                        ApiOperation api = new ApiOperation(interfaceCode.trim(), interfaceName, protocol,
+                                containerElement.containerUid(), containerElement.containerName(),
+                                number(sla.get("RPS")), number(sla.get("LATENCY")), number(sla.get("ERROR_RATE")),
+                                componentElement != null ? componentElement.pointer() : containerElement.pointer());
+                        String operationKey = operationKey(call.type(), call.name());
+                        apiByContainerKey.putIfAbsent(containerElement.containerUid() + "|" + operationKey, api);
+                        apiByProductKey.computeIfAbsent(lower(containerElement.productCode()) + "|" + operationKey,
+                                k -> new ArrayList<>()).add(api);
+                    }
+                }
+            }
+        }
+    }
+
+    private Map<String, Relationship> indexRelationships(JsonNode model) {
+        Map<String, Relationship> byId = new HashMap<>();
+        for (JsonNode person : model.path("people")) {
+            indexRelationshipsOf(person, byId);
         }
         for (JsonNode system : model.path("softwareSystems")) {
-            indexElement(system, relationshipsById);
+            indexRelationshipsOf(system, byId);
             for (JsonNode container : system.path("containers")) {
-                indexElement(container, relationshipsById);
+                indexRelationshipsOf(container, byId);
                 for (JsonNode component : container.path("components")) {
-                    indexElement(component, relationshipsById);
+                    indexRelationshipsOf(component, byId);
                 }
             }
         }
         for (JsonNode deploymentNode : model.path("deploymentNodes")) {
-            indexDeploymentNode(deploymentNode, relationshipsById);
+            indexDeploymentNode(deploymentNode, byId);
         }
+        return byId;
     }
 
-    private void indexDeploymentNode(JsonNode node, Map<String, RelationshipInfo> relationshipsById) {
-        indexElement(node, relationshipsById);
+    private void indexDeploymentNode(JsonNode node, Map<String, Relationship> byId) {
+        indexRelationshipsOf(node, byId);
         for (JsonNode child : node.path("children")) {
-            indexDeploymentNode(child, relationshipsById);
+            indexDeploymentNode(child, byId);
         }
         for (JsonNode instance : node.path("containerInstances")) {
-            indexElement(instance, relationshipsById);
+            indexRelationshipsOf(instance, byId);
         }
         for (JsonNode instance : node.path("softwareSystemInstances")) {
-            indexElement(instance, relationshipsById);
+            indexRelationshipsOf(instance, byId);
         }
     }
 
-    private void indexElement(JsonNode element, Map<String, RelationshipInfo> relationshipsById) {
+    private static void indexRelationshipsOf(JsonNode element, Map<String, Relationship> byId) {
         for (JsonNode relationship : element.path("relationships")) {
-            String relId = textOrNull(relationship, "id");
-            if (relId != null) {
-                relationshipsById.put(relId, new RelationshipInfo(
-                        textOrNull(relationship, "sourceId"),
-                        textOrNull(relationship, "destinationId"),
-                        textOrNull(relationship, "description")));
+            String id = textOrNull(relationship, "id");
+            if (id != null) {
+                byId.put(id, new Relationship(textOrNull(relationship, "sourceId"),
+                        textOrNull(relationship, "destinationId"), textOrNull(relationship, "description")));
             }
         }
     }
 
+    // ---------------------------------------------------------------- dynamic views and calls
+
+    private List<View> targetViews(JsonNode root, String targetSystemId, List<ArtifactNotice> notices) {
+        List<View> views = new ArrayList<>();
+        java.util.Set<String> seenKeys = new java.util.HashSet<>();
+        int index = 0;
+        for (JsonNode node : root.path("views").path("dynamicViews")) {
+            int viewIndex = index++;
+            if (targetSystemId == null || !targetSystemId.equals(textOrNull(node, "elementId"))) {
+                continue;
+            }
+            String key = textOrNull(node, "key");
+            if (key == null || key.isBlank()) {
+                notices.add(notice(VIEW_SKIPPED, "warning", Map.of("pointer", "/views/dynamicViews/" + viewIndex,
+                        "reason", "У dynamic view нет key — сценарий не создаётся")));
+                continue;
+            }
+            if (!seenKeys.add(key.trim().toLowerCase(Locale.ROOT))) {
+                notices.add(notice(VIEW_SKIPPED, "warning", Map.of("pointer", "/views/dynamicViews/" + viewIndex,
+                        "reason", "Повтор key " + key.trim() + " — сценарий берётся из первой dynamic view")));
+                continue;
+            }
+            String description = textOrNull(node, "description");
+            String name = firstNonBlank(description, key);
+            views.add(new View(viewIndex, key.trim(), name, description, node));
+        }
+        return views;
+    }
+
+    private List<Call> collectCalls(View view, Map<String, Relationship> relationships, Map<String, Element> elements,
+                                    List<ArtifactNotice> notices) {
+        record Step(int index, int order, JsonNode node) {
+        }
+        List<Step> steps = new ArrayList<>();
+        int index = 0;
+        for (JsonNode step : view.node().path("relationships")) {
+            steps.add(new Step(index, orderOf(step), step));
+            index++;
+        }
+        steps.sort(Comparator.comparingInt(Step::order).thenComparingInt(Step::index));
+
+        List<Call> calls = new ArrayList<>();
+        for (Step step : steps) {
+            String pointer = view.pointer() + "/relationships/" + step.index();
+            if (step.node().path("response").asBoolean(false)) {
+                continue;
+            }
+            Relationship relationship = relationships.get(textOrNull(step.node(), "id"));
+            if (relationship == null) {
+                notices.add(excluded(view, pointer, "relationship_not_in_model"));
+                continue;
+            }
+            String label = firstNonBlank(textOrNull(step.node(), "description"), relationship.description());
+            OperationCall operationCall = OperationCall.parse(label);
+            if (operationCall.unknown()) {
+                notices.add(notice(UNKNOWN_REQUEST, "info", Map.of("diagram", view.key(), "pointer", pointer,
+                        "path", operationCall.name())));
+            }
+            Element receiver = elements.get(relationship.destinationId());
+            if (receiver == null || receiver.productCode() == null || receiver.productCode().isBlank()) {
+                notices.add(excluded(view, pointer, receiver == null ? "receiver_not_in_model"
+                        : receiver.kind() == Kind.PERSON ? "receiver_is_not_a_product" : "receiver_without_cmdb"));
+                receiver = null;
+            }
+            calls.add(new Call(view, step.index(), relationship.sourceId(), relationship.destinationId(), receiver,
+                    operationCall.type(), operationCall.name(), label));
+        }
+        return calls;
+    }
+
     private static int orderOf(JsonNode step) {
         JsonNode order = step.path("order");
-        if (order.isMissingNode() || order.isNull()) return 0;
-        if (order.isNumber()) return order.asInt();
+        if (order.isMissingNode() || order.isNull()) {
+            return Integer.MAX_VALUE;
+        }
+        if (order.isNumber()) {
+            return order.asInt();
+        }
         try {
-            return Integer.parseInt(order.asText());
+            return Integer.parseInt(order.asText().trim());
         } catch (NumberFormatException e) {
-            return 0;
+            return Integer.MAX_VALUE;
         }
     }
 
-    private ArtifactNotice error(String code, String message, String pointer) {
-        return notice(code, "error", message, pointer);
+    // ---------------------------------------------------------------- operation search
+
+    private Map<String, Match> searchMatches(Map<View, List<Call>> callsByView, List<ArtifactNotice> notices) {
+        Map<String, OperationMatchCandidate> candidates = new LinkedHashMap<>();
+        for (List<Call> calls : callsByView.values()) {
+            for (Call call : calls) {
+                if (call.receiver() == null || call.unknown()) {
+                    continue;
+                }
+                candidates.putIfAbsent(matchKey(call.receiver().productCode(), call.name(), call.type()),
+                        new OperationMatchCandidate(call.name(), call.type(), null, call.receiver().productCode()));
+            }
+        }
+        if (candidates.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<String, List<MatchedArchOperation>> found = new HashMap<>();
+        for (MatchedArchOperation match : productServiceClient.searchMatchedOperations(
+                new ArrayList<>(candidates.values()))) {
+            if (match == null || Boolean.TRUE.equals(match.getNotFound()) || match.getId() == null) {
+                continue;
+            }
+            String requested = match.getRequestedMethodName() != null ? match.getRequestedMethodName() : match.getName();
+            found.computeIfAbsent(matchKey(match.getProductCode(), requested, match.getType()), k -> new ArrayList<>())
+                    .add(match);
+        }
+
+        Map<String, Match> matchByKey = new HashMap<>();
+        for (Map.Entry<String, OperationMatchCandidate> candidate : candidates.entrySet()) {
+            List<MatchedArchOperation> rows = found.getOrDefault(candidate.getKey(), List.of());
+            if (rows.size() == 1) {
+                MatchedArchOperation match = rows.get(0);
+                matchByKey.put(candidate.getKey(), new Match(match.getId(),
+                        match.getInterfaceObj() != null ? match.getInterfaceObj().getId() : null,
+                        matchedAttributes(match), matchedView(match)));
+            } else if (rows.size() > 1) {
+                notices.add(notice(AMBIGUOUS_MATCH, "warning", Map.of(
+                        "productCode", candidate.getValue().getProductCode(),
+                        "method", candidate.getValue().getMethodType() + " " + candidate.getValue().getMethodName(),
+                        "matches", rows.size())));
+            }
+        }
+        return matchByKey;
     }
 
-    private ArtifactNotice warning(String code, String message, String pointer) {
-        return notice(code, "warning", message, pointer);
+    private static Map<String, Object> matchedAttributes(MatchedArchOperation match) {
+        Map<String, Object> attributes = new LinkedHashMap<>();
+        attributes.put("operationId", match.getId());
+        attributes.put("name", match.getName());
+        attributes.put("type", match.getType());
+        if (match.getInterfaceObj() != null) {
+            attributes.put("interfaceCode", match.getInterfaceObj().getCode());
+            attributes.put("interfaceName", match.getInterfaceObj().getName());
+        }
+        if (match.getContainer() != null) {
+            attributes.put("containerCode", match.getContainer().getCode());
+            attributes.put("containerName", match.getContainer().getName());
+        }
+        if (match.getProduct() != null) {
+            attributes.put("productAlias", match.getProduct().getAlias());
+            attributes.put("productName", match.getProduct().getName());
+        }
+        attributes.values().removeIf(java.util.Objects::isNull);
+        return attributes;
     }
 
-    private ArtifactNotice info(String code, String message, String pointer) {
-        return notice(code, "info", message, pointer);
+    private static StructurizrSequencePauseContext.Match matchedView(MatchedArchOperation match) {
+        return new StructurizrSequencePauseContext.Match(StructurizrSequencePauseContext.MATCHED, match.getId(),
+                match.getName(), match.getType(),
+                match.getInterfaceObj() != null ? match.getInterfaceObj().getCode() : null,
+                match.getInterfaceObj() != null ? match.getInterfaceObj().getName() : null,
+                match.getContainer() != null ? match.getContainer().getCode() : null,
+                match.getContainer() != null ? match.getContainer().getName() : null,
+                match.getProduct() != null ? match.getProduct().getAlias() : null,
+                match.getProduct() != null ? match.getProduct().getName() : null);
     }
 
-    private ArtifactNotice notice(String code, String level, String message, String pointer) {
-        return new ArtifactNotice(null, null, code, level, "extract", null, null, null, null,
-                message, toJson(Map.of("message", message)), pointer, null, null, null);
+    /** match узла: тип UNKNOWN в поиск не входил — skipped; ровно одна строка поиска — matched; иначе not_found. */
+    private static StructurizrSequencePauseContext.Match matchOf(Call call, Match match) {
+        if (call.unknown()) {
+            return StructurizrSequencePauseContext.Match.of(StructurizrSequencePauseContext.SKIPPED);
+        }
+        return match != null ? match.view()
+                : StructurizrSequencePauseContext.Match.of(StructurizrSequencePauseContext.NOT_FOUND);
     }
 
-    private String toJson(Map<String, Object> value) {
+    // ---------------------------------------------------------------- snapshot of one diagram
+
+    private E2ESequenceSnapshot buildScenario(View view, List<Call> calls,
+                                              Map<String, ApiOperation> apiByContainerKey,
+                                              Map<String, List<ApiOperation>> apiByProductKey,
+                                              Map<String, Match> matchByKey,
+                                              List<StructurizrSequencePauseContext.Call> roots,
+                                              List<ArtifactNotice> notices) {
+        E2ESequenceSnapshot snapshot = new E2ESequenceSnapshot();
+        E2ESequenceSnapshot.E2eScenarioDraft scenario = new E2ESequenceSnapshot.E2eScenarioDraft();
+        scenario.setUid(view.key());
+        scenario.setExtUid(view.key());
+        scenario.setName(view.name());
+        scenario.setDescription(view.description());
+        scenario.setContext(view.pointer());
+        snapshot.setE2eScenario(scenario);
+
+        Map<String, E2ESequenceSnapshot.ProductDraft> products = new LinkedHashMap<>();
+        Map<String, E2ESequenceSnapshot.ContainerDraft> containers = new LinkedHashMap<>();
+        Map<String, E2ESequenceSnapshot.InterfaceDraft> interfaces = new LinkedHashMap<>();
+        Map<String, E2ESequenceSnapshot.OperationDraft> operations = new LinkedHashMap<>();
+        Map<String, String> activeOperationByElement = new HashMap<>();
+        Map<String, StructurizrSequencePauseContext.Call> activeNodeByElement = new HashMap<>();
+        Map<String, String> excludedParentByElement = new HashMap<>();
+        Map<String, Integer> callOrderByCaller = new HashMap<>();
+
+        for (Call call : calls) {
+            Element receiver = call.receiver();
+            if (receiver == null) {
+                markExcluded(call, null, activeOperationByElement, activeNodeByElement, excludedParentByElement);
+                continue;
+            }
+            String excludedParent = excludedParentByElement.get(call.callerId());
+            if (excludedParent != null) {
+                notices.add(notice(EXCLUDE, "warning", Map.of("diagram", view.key(), "pointer", call.pointer(),
+                        "reason", "parent_excluded", "parentPointer", excludedParent)));
+                markExcluded(call, excludedParent, activeOperationByElement, activeNodeByElement,
+                        excludedParentByElement);
+                continue;
+            }
+
+            String productUid = receiver.productCode();
+            ApiOperation api = resolveApi(call, apiByContainerKey, apiByProductKey);
+            String containerUid = api != null ? api.containerUid()
+                    : receiver.containerUid() != null ? receiver.containerUid() : productUid;
+            String containerName = api != null ? api.containerName()
+                    : receiver.containerName() != null ? receiver.containerName() : productUid;
+            String interfaceCode = api != null ? api.interfaceCode()
+                    : PlantUmlE2eDecomposer.interfaceCode(call.type(), call.name());
+            String interfaceUid = interfaceCode + "." + containerUid;
+            String operationUid = PlantUmlE2eDecomposer.operationUid(productUid, interfaceCode, call.type(), call.name());
+            Match match = call.unknown() ? null : matchByKey.get(matchKey(productUid, call.name(), call.type()));
+
+            products.computeIfAbsent(productUid, uid -> product(uid, receiver));
+            containers.computeIfAbsent(containerUid, uid -> container(uid, containerName, productUid, receiver));
+            interfaces.computeIfAbsent(interfaceUid, uid -> anInterface(uid, interfaceCode, containerUid, call, api));
+            boolean newOperation = !operations.containsKey(operationUid);
+            operations.computeIfAbsent(operationUid, uid -> operation(uid, interfaceUid, call, api, match));
+            if (newOperation) {
+                if (match == null && !call.unknown()) {
+                    notices.add(notice(NOT_IN_LANDSCAPE, "warning", Map.of("diagram", view.key(),
+                            "pointer", call.pointer(), "productCode", productUid, "method", call.type(),
+                            "path", call.name())));
+                }
+            }
+
+            String callerOperation = activeOperationByElement.get(call.callerId());
+            String callerKey = callerOperation == null ? "" : callerOperation;
+            int callOrder = callOrderByCaller.merge(callerKey, 1, Integer::sum) - 1;
+
+            E2ESequenceSnapshot.OperationRelationDraft relation = new E2ESequenceSnapshot.OperationRelationDraft();
+            relation.setCallerOperationExtUid(callerOperation);
+            relation.setCalleeOperationExtUid(operationUid);
+            relation.setCallOrder(callOrder);
+            relation.setContext(call.pointer());
+            snapshot.getOperationRelations().add(relation);
+
+            // узел дерева паузы: ребёнок того узла, который сейчас активная операция вызывающего
+            StructurizrSequencePauseContext.Call node = new StructurizrSequencePauseContext.Call(callOrder,
+                    call.type(), call.name(), productUid, matchOf(call, match));
+            StructurizrSequencePauseContext.Call parent = activeNodeByElement.get(call.callerId());
+            (parent == null ? roots : parent.calls()).add(node);
+
+            activeOperationByElement.put(receiver.id(), operationUid);
+            activeNodeByElement.put(receiver.id(), node);
+            excludedParentByElement.remove(receiver.id());
+        }
+
+        snapshot.getProducts().addAll(products.values());
+        snapshot.getContainers().addAll(containers.values());
+        snapshot.getInterfaces().addAll(interfaces.values());
+        snapshot.getOperations().addAll(operations.values());
+        return snapshot;
+    }
+
+    private static void markExcluded(Call call, String parentPointer, Map<String, String> activeOperationByElement,
+                                     Map<String, StructurizrSequencePauseContext.Call> activeNodeByElement,
+                                     Map<String, String> excludedParentByElement) {
+        String receiverId = call.receiverId();
+        if (receiverId == null) {
+            return;
+        }
+        activeOperationByElement.remove(receiverId);
+        activeNodeByElement.remove(receiverId);
+        excludedParentByElement.put(receiverId, parentPointer != null ? parentPointer : call.pointer());
+    }
+
+    private static ApiOperation resolveApi(Call call, Map<String, ApiOperation> apiByContainerKey,
+                                           Map<String, List<ApiOperation>> apiByProductKey) {
+        if (call.unknown()) {
+            return null;
+        }
+        String operationKey = operationKey(call.type(), call.name());
+        Element receiver = call.receiver();
+        if (receiver.containerUid() != null) {
+            ApiOperation inContainer = apiByContainerKey.get(receiver.containerUid() + "|" + operationKey);
+            if (inContainer != null) {
+                return inContainer;
+            }
+        }
+        List<ApiOperation> inProduct = apiByProductKey.getOrDefault(
+                lower(receiver.productCode()) + "|" + operationKey, List.of());
+        return inProduct.size() == 1 ? inProduct.get(0) : null;
+    }
+
+    private static E2ESequenceSnapshot.ProductDraft product(String uid, Element receiver) {
+        E2ESequenceSnapshot.ProductDraft draft = new E2ESequenceSnapshot.ProductDraft();
+        draft.setUid(uid);
+        draft.setExtUid(uid);
+        draft.setName(firstNonBlank(receiver.productName(), uid));
+        return draft;
+    }
+
+    private static E2ESequenceSnapshot.ContainerDraft container(String uid, String name, String productUid,
+                                                                Element receiver) {
+        E2ESequenceSnapshot.ContainerDraft draft = new E2ESequenceSnapshot.ContainerDraft();
+        draft.setUid(uid);
+        draft.setExtUid(uid);
+        draft.setName(firstNonBlank(name, uid));
+        draft.setProductUid(productUid);
+        draft.setContext(receiver.pointer());
+        return draft;
+    }
+
+    private static E2ESequenceSnapshot.InterfaceDraft anInterface(String uid, String code, String containerUid,
+                                                                  Call call, ApiOperation api) {
+        E2ESequenceSnapshot.InterfaceDraft draft = new E2ESequenceSnapshot.InterfaceDraft();
+        draft.setUid(uid);
+        draft.setExtUid(code);
+        draft.setContainerUid(containerUid);
+        draft.setName(api != null ? api.interfaceName() : call.type() + " " + call.name());
+        draft.setProtocol(api != null ? api.protocol() : DEFAULT_PROTOCOL);
+        draft.setContext(api != null ? api.pointer() : call.pointer());
+        return draft;
+    }
+
+    private static E2ESequenceSnapshot.OperationDraft operation(String uid, String interfaceUid, Call call,
+                                                                ApiOperation api, Match match) {
+        E2ESequenceSnapshot.OperationDraft draft = new E2ESequenceSnapshot.OperationDraft();
+        draft.setExtUid(uid);
+        draft.setInterfaceUid(interfaceUid);
+        draft.setName(call.name());
+        draft.setType(call.type());
+        if (api != null) {
+            draft.setRps(api.rps());
+            draft.setLatency(api.latency());
+            draft.setErrorRate(api.errorRate());
+        }
+        draft.setConnectionOperationId(match != null ? match.operationId() : null);
+        draft.setConnectionInterfaceId(match != null ? match.interfaceId() : null);
+        draft.setMatchedOperation(match != null ? match.attributes() : null);
+        draft.setContext(call.pointer());
+        return draft;
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    static String operationKey(String type, String name) {
+        String path = name == null ? "" : name.trim().replaceAll("/+$", "");
+        return (type == null ? "" : type.toUpperCase(Locale.ROOT)) + " " + path.toLowerCase(Locale.ROOT);
+    }
+
+    private static String matchKey(String productCode, String methodName, String methodType) {
+        return String.join("|", lower(productCode), lower(methodName),
+                methodType == null ? "" : methodType.toUpperCase(Locale.ROOT));
+    }
+
+    private static String lower(String value) {
+        return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static Double number(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
         try {
-            return objectMapper.writeValueAsString(value);
-        } catch (Exception e) {
-            return "{}";
+            return Double.parseDouble(raw.trim());
+        } catch (NumberFormatException e) {
+            return null;
         }
+    }
+
+    private ArtifactNotice excluded(View view, String pointer, String reason) {
+        return notice(EXCLUDE, "warning", Map.of("diagram", view.key(), "pointer", pointer, "reason", reason));
+    }
+
+    private ArtifactNotice notice(String code, String level, Map<String, Object> details) {
+        String detailsJson;
+        try {
+            detailsJson = objectMapper.writeValueAsString(details);
+        } catch (Exception e) {
+            detailsJson = "{}";
+        }
+        Object pointer = details.get("pointer");
+        return new ArtifactNotice(null, null, code, level, "transform", null, null, null, null,
+                code, detailsJson, pointer != null ? pointer.toString() : null, null, null, null);
     }
 }

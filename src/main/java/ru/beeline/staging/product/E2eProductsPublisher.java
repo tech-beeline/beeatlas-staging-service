@@ -15,6 +15,7 @@ import ru.beeline.staging.product.dto.e2e.E2eV2PublishRequest;
 import ru.beeline.staging.service.ArtifactNoticeService;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @Slf4j
@@ -32,6 +33,11 @@ public class E2eProductsPublisher {
     private final ObjectMapper objectMapper;
 
     public void publish(String artifactUid, String artifactType, Long rawDataRefId, Long pipelineRunId) {
+        if (E2ePublishSource.STRUCTURIZR_SEQUENCE_ARTIFACT_TYPE.equals(artifactType)) {
+            publishEveryScenario(artifactUid, artifactType, rawDataRefId, pipelineRunId);
+            return;
+        }
+
         String actualScenarioJson = actualE2eScenarioRepository.fetchActualScenarioRaw(artifactUid, artifactType);
         if (actualScenarioJson == null) {
             recordPublishSkipped(artifactUid, artifactType, rawDataRefId, pipelineRunId,
@@ -39,21 +45,48 @@ public class E2eProductsPublisher {
             return;
         }
 
-        JsonNode root;
-        try {
-            root = objectMapper.readTree(actualScenarioJson);
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to parse actual e2e scenario JSON for uid=" + artifactUid
-                    + ", relationId=" + rawDataRefId + ", pipelineRunId=" + pipelineRunId, e);
-        }
-
-        if (root.path("e2e").path("uid").isMissingNode() || root.path("e2e").path("uid").isNull()) {
+        JsonNode root = parse(actualScenarioJson, artifactUid, rawDataRefId, pipelineRunId);
+        if (!hasE2e(root)) {
             recordPublishSkipped(artifactUid, artifactType, rawDataRefId, pipelineRunId,
                     "В актуальном состоянии e2e_scenario отсутствует блок e2e");
             return;
         }
 
-        E2eV2PublishRequest request = e2ePublishRequestMapper.map(root);
+        send(e2ePublishRequestMapper.map(root), artifactUid, artifactType, rawDataRefId, pipelineRunId);
+    }
+
+    /**
+     * structurizr-sequence (SFDM-4236): в ref лежит по e2e_scenario на dynamic view — публикуется каждый,
+     * владелец e2e — продукт архитектуры (artifactUid). Неизвестный владелец — 404 fdm-products,
+     * стадия publisher падает.
+     */
+    private void publishEveryScenario(String artifactUid, String artifactType, Long rawDataRefId,
+                                      Long pipelineRunId) {
+        List<String> scenarios = actualE2eScenarioRepository.fetchActualScenariosByViewRaw(artifactUid, artifactType);
+        if (scenarios.isEmpty()) {
+            recordPublishSkipped(artifactUid, artifactType, rawDataRefId, pipelineRunId,
+                    "Не найдено актуальное состояние e2e_scenario для артефакта");
+            return;
+        }
+        int published = 0;
+        for (String scenarioJson : scenarios) {
+            JsonNode root = parse(scenarioJson, artifactUid, rawDataRefId, pipelineRunId);
+            if (!hasE2e(root)) {
+                continue;
+            }
+            E2eV2PublishRequest request = e2ePublishRequestMapper.map(root);
+            if (request.getE2e() != null) {
+                request.getE2e().setProductAlias(artifactUid);
+            }
+            send(request, artifactUid, artifactType, rawDataRefId, pipelineRunId);
+            published++;
+        }
+        log.info("Published {} e2e scenario(s) of uid={}, artifactType={}, pipelineRunId={}",
+                published, artifactUid, artifactType, pipelineRunId);
+    }
+
+    private void send(E2eV2PublishRequest request, String artifactUid, String artifactType, Long rawDataRefId,
+                      Long pipelineRunId) {
         E2ePublishSource source = E2ePublishSource.forArtifactType(artifactType);
         try {
             e2eProductsClient.upsertE2e(request, rawDataRefId, pipelineRunId, source.name());
@@ -61,6 +94,20 @@ public class E2eProductsPublisher {
             recordPublishFailure(artifactUid, rawDataRefId, pipelineRunId, e);
             throw e;
         }
+    }
+
+    private JsonNode parse(String json, String artifactUid, Long rawDataRefId, Long pipelineRunId) {
+        try {
+            return objectMapper.readTree(json);
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to parse actual e2e scenario JSON for uid=" + artifactUid
+                    + ", relationId=" + rawDataRefId + ", pipelineRunId=" + pipelineRunId, e);
+        }
+    }
+
+    private static boolean hasE2e(JsonNode root) {
+        JsonNode uid = root.path("e2e").path("uid");
+        return !uid.isMissingNode() && !uid.isNull();
     }
 
     private void recordPublishFailure(String artifactUid, Long rawDataRefId, Long pipelineRunId, Exception e) {

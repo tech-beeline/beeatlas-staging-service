@@ -31,6 +31,7 @@ import ru.beeline.staging.service.RunBranchResolver;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 @Slf4j
@@ -57,18 +58,46 @@ public class E2eCanonicalSnapshotSaver {
     @Transactional
     public SaveStats saveSnapshot(E2ESequenceSnapshot snapshot, Long rawDataRefId,
                                    Long runId, String artifactUid, String artifactType) {
-        LocalDateTime now = LocalDateTime.now();
+        return saveSnapshots(List.of(snapshot), rawDataRefId, runId, artifactUid, artifactType);
+    }
+
+
+    @Transactional
+    public SaveStats saveSnapshots(List<E2ESequenceSnapshot> snapshots, Long rawDataRefId,
+                                   Long runId, String artifactUid, String artifactType) {
+        if (snapshots == null || snapshots.isEmpty()) {
+            throw new IllegalStateException("No e2e snapshots to save for uid=" + artifactUid);
+        }
         String sourceCode = resolveSourceCode(runId);
         String branch = runBranchResolver.resolve(runId);
 
         ArtifactBatch batch = pipelineRunService.createBatch(
                 artifactUid, artifactType, runId, rawDataRefId,
-                snapshot.getBiSteps().size(),
-                snapshot.getInterfaces().size(),
-                snapshot.getOperations().size(),
-                snapshot.getProducts().size(),
-                snapshot.getContainers().size());
-        Long batchId = batch.getId();
+                snapshots.stream().mapToInt(s -> s.getBiSteps().size()).sum(),
+                snapshots.stream().mapToInt(s -> s.getInterfaces().size()).sum(),
+                snapshots.stream().mapToInt(s -> s.getOperations().size()).sum(),
+                snapshots.stream().mapToInt(s -> s.getProducts().size()).sum(),
+                snapshots.stream().mapToInt(s -> s.getContainers().size()).sum());
+
+        SaveStats total = new SaveStats();
+        total.setBatchId(batch.getId());
+        for (E2ESequenceSnapshot snapshot : snapshots) {
+            SaveStats stats = saveInto(snapshot, batch.getId(), rawDataRefId, artifactUid, sourceCode, branch);
+            total.setProductsSaved(total.getProductsSaved() + stats.getProductsSaved());
+            total.setContainersSaved(total.getContainersSaved() + stats.getContainersSaved());
+            total.setInterfacesSaved(total.getInterfacesSaved() + stats.getInterfacesSaved());
+            total.setOperationsSaved(total.getOperationsSaved() + stats.getOperationsSaved());
+            total.setBiStepsSaved(total.getBiStepsSaved() + stats.getBiStepsSaved());
+            total.setOperationRelationsSaved(total.getOperationRelationsSaved() + stats.getOperationRelationsSaved());
+            total.setE2eScenarioId(stats.getE2eScenarioId());
+            total.setScenariosSaved(total.getScenariosSaved() + 1);
+        }
+        return total;
+    }
+
+    private SaveStats saveInto(E2ESequenceSnapshot snapshot, Long batchId, Long rawDataRefId, String artifactUid,
+                               String sourceCode, String branch) {
+        LocalDateTime now = LocalDateTime.now();
 
         Map<String, ProductVersion> productVersionsByUid = new HashMap<>();
         for (E2ESequenceSnapshot.ProductDraft draft : snapshot.getProducts()) {
@@ -225,10 +254,12 @@ public class E2eCanonicalSnapshotSaver {
         private int  biStepsSaved;
         private Long e2eScenarioId;
         private int  operationRelationsSaved;
+        private int  scenariosSaved;
 
         @Override
         public String toString() {
-            return "batchId=" + batchId + " products=" + productsSaved + " containers=" + containersSaved
+            return "batchId=" + batchId + " scenarios=" + scenariosSaved
+                    + " products=" + productsSaved + " containers=" + containersSaved
                     + " biSteps=" + biStepsSaved + " e2eScenarioId=" + e2eScenarioId
                     + " ifaces=" + interfacesSaved + " ops=" + operationsSaved + " opRelations=" + operationRelationsSaved;
         }

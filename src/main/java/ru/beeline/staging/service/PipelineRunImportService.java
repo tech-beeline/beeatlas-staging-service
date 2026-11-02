@@ -46,6 +46,8 @@ public class PipelineRunImportService {
 
     public static final String USECASE_TYPE = "usecase";
     public static final String E2E_PLANTUML_TYPE = "e2e-plantuml";
+    public static final String STRUCTURIZR_SEQUENCE_TYPE = "structurizr-sequence";
+    public static final String STRUCTURIZR_ARCHITECTURE_TYPE = "structurizr-architecture";
     public static final String METRIC_QUERIES_TYPE = "metric-queries";
 
     private static final String MANUAL_SOURCE_SYSTEM = "beeatlas-ui";
@@ -143,7 +145,8 @@ public class PipelineRunImportService {
     }
 
     private SourceSystem resolveSourceSystem(String artifactType, String source) {
-        if ((E2E_PLANTUML_TYPE.equals(artifactType) || METRIC_QUERIES_TYPE.equals(artifactType))
+        if ((E2E_PLANTUML_TYPE.equals(artifactType) || STRUCTURIZR_SEQUENCE_TYPE.equals(artifactType)
+                || METRIC_QUERIES_TYPE.equals(artifactType))
                 && !MANUAL_SOURCE.equals(source)) {
             throw new PipelineRunBadRequestException(
                     "Для типа " + artifactType + " допустим только source=" + MANUAL_SOURCE);
@@ -161,6 +164,8 @@ public class PipelineRunImportService {
         switch (artifactType) {
             case USECASE_TYPE -> validateUseCasePayload(payload);
             case E2E_PLANTUML_TYPE -> validateE2ePlantUmlPayload(payload);
+            case STRUCTURIZR_SEQUENCE_TYPE -> validateStructurizrSequencePayload(payload);
+            case STRUCTURIZR_ARCHITECTURE_TYPE -> validateStructurizrArchitecturePayload(payload);
             case METRIC_QUERIES_TYPE -> validateMetricQueriesPayload(payload);
             default -> { }
         }
@@ -172,6 +177,21 @@ public class PipelineRunImportService {
             throw new PipelineRunBadRequestException(
                     "Поле payload.entityType должно быть одним из: product, container, interface");
         }
+    }
+
+    private void validateStructurizrSequencePayload(JsonNode payload) {
+        if (payload.has("plantUml")) {
+            throw new PipelineRunBadRequestException(
+                    "Для типа " + STRUCTURIZR_SEQUENCE_TYPE + " поле payload.plantUml не принимается: передайте docId");
+        }
+        JsonNode docId = payload.get("docId");
+        if (docId == null || docId.isNull()) {
+            throw new PipelineRunBadRequestException("Поле payload.docId обязательно");
+        }
+        if (!docId.isIntegralNumber() || !docId.canConvertToLong()) {
+            throw new PipelineRunBadRequestException("Поле payload.docId должно быть целым числом");
+        }
+        requireDocumentExists(docId.asLong());
     }
 
     private void validateUseCasePayload(JsonNode payload) {
@@ -199,6 +219,14 @@ public class PipelineRunImportService {
         JsonNode docId = payload.get("docId");
         if (!docId.canConvertToLong()) {
             throw new PipelineRunBadRequestException("Поле payload.docId должно быть числом");
+        }
+        requireDocumentExists(docId.asLong());
+    }
+
+    private void validateStructurizrArchitecturePayload(JsonNode payload) {
+        JsonNode docId = payload.get("docId");
+        if (docId == null || docId.isNull() || !docId.canConvertToLong()) {
+            throw new PipelineRunBadRequestException("Поле payload.docId обязательно и должно быть числом");
         }
         requireDocumentExists(docId.asLong());
     }

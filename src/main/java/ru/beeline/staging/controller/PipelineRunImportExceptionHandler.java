@@ -36,7 +36,7 @@ public class PipelineRunImportExceptionHandler {
 
     @ExceptionHandler(PipelineRunNotFoundException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(PipelineRunNotFoundException e) {
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", e.getMessage()));
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", e.getMessage(), "errorMessage", e.getMessage()));
     }
 
     @ExceptionHandler(ActivePipelineRunException.class)
