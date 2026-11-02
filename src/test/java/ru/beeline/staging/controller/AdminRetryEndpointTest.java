@@ -14,6 +14,9 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -21,6 +24,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -98,5 +103,29 @@ class AdminRetryEndpointTest {
 
         verify(pipelineRunService).retryFailedRun(RUN_ID);
         verify(pipelineExecutionService).submitArtifactChain(RUN_ID, "usecase", null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1"})
+    @DisplayName("GET /blocked с limit < 1 — 400, в репозиторий не ходим")
+    void listBlockedRejectsNonPositiveLimit(String limit) throws Exception {
+        mockMvc.perform(get("/admin/pipeline-runs/blocked").param("limit", limit).accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorMessage").value("limit must be at least 1: " + limit));
+
+        verifyNoInteractions(pipelineRunRepository);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1"})
+    @DisplayName("POST /retry-blocked с limit < 1 — 400, ничего не перезапускаем")
+    void retryBlockedRejectsNonPositiveLimit(String limit) throws Exception {
+        mockMvc.perform(post("/admin/pipeline-runs/retry-blocked").param("limit", limit)
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorMessage").value("limit must be at least 1: " + limit));
+
+        verifyNoInteractions(pipelineRunRepository);
+        verifyNoInteractions(pipelineRunService);
     }
 }

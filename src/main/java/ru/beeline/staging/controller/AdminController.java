@@ -94,6 +94,9 @@ public class AdminController {
             @RequestParam(required = false) String artifactType,
             @RequestParam(defaultValue = "100") int limit) {
 
+        if (limit < 1) {
+            return invalidLimit(limit);
+        }
         List<PipelineRun> blocked = pipelineRunRepository.findBlocked(
                 artifactType, maxAutoRetries, PageRequest.of(0, limit));
         List<Map<String, Object>> items = blocked.stream()
@@ -118,6 +121,9 @@ public class AdminController {
             @RequestParam(required = false) String artifactType,
             @RequestParam(defaultValue = "100") int limit) {
 
+        if (limit < 1) {
+            return invalidLimit(limit);
+        }
         List<PipelineRun> blocked = pipelineRunRepository.findBlocked(
                 artifactType, maxAutoRetries, PageRequest.of(0, limit));
         int retried = 0;
@@ -134,6 +140,11 @@ public class AdminController {
         }
         log.info("Requeued {} of {} blocked run(s), artifactType={}", retried, blocked.size(), artifactType);
         return ResponseEntity.accepted().body(Map.of("retriedCount", retried, "selectedCount", blocked.size()));
+    }
+
+    private static ResponseEntity<Map<String, Object>> invalidLimit(int limit) {
+        String message = "limit must be at least 1: " + limit;
+        return ResponseEntity.badRequest().body(Map.of("error", message, "errorMessage", message));
     }
 
     @GetMapping("/notice-types")
