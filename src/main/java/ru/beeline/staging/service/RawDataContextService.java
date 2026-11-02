@@ -28,10 +28,11 @@ public class RawDataContextService {
     private final ObjectMapper             objectMapper;
 
     public Long pointTo(Long rawDataRefId, String jsonPointer) {
-        JsonByteRangeLocator.ByteRange byteRange = rawDataRefRepository.findById(rawDataRefId)
-                .map(RawDataRef::getRawContent)
-                .map(bytes -> JsonByteRangeLocator.locate(bytes, jsonPointer))
-                .orElse(null);
+        JsonByteRangeLocator.ByteRange byteRange = rawDataRefId == null ? null
+                : rawDataRefRepository.findById(rawDataRefId)
+                        .map(RawDataRef::getRawContent)
+                        .map(bytes -> JsonByteRangeLocator.locate(bytes, jsonPointer))
+                        .orElse(null);
         if (byteRange == null) {
             log.debug("Could not locate byte range for pointer={} in rawDataRefId={} — storing secondary-only context",
                     jsonPointer, rawDataRefId);
@@ -47,7 +48,7 @@ public class RawDataContextService {
 
     private Long save(Long rawDataRefId, Map<String, Object> position) {
         String positionJson = toJson(position);
-        return repository.findFirstByRawDataRefIdAndPositionOrderByIdAsc(rawDataRefId, positionJson)
+        return find(rawDataRefId, positionJson)
                 .map(RawDataContextEntity::getId)
                 .orElseGet(() -> {
                     RawDataContextEntity entity = new RawDataContextEntity();
@@ -56,11 +57,17 @@ public class RawDataContextService {
                     try {
                         return repository.save(entity).getId();
                     } catch (DataIntegrityViolationException e) {
-                        return repository.findFirstByRawDataRefIdAndPositionOrderByIdAsc(rawDataRefId, positionJson)
+                        return find(rawDataRefId, positionJson)
                                 .map(RawDataContextEntity::getId)
                                 .orElseThrow(() -> e);
                     }
                 });
+    }
+
+    private java.util.Optional<RawDataContextEntity> find(Long rawDataRefId, String positionJson) {
+        return rawDataRefId == null
+                ? repository.findFirstByRawDataRefIdIsNullAndPositionOrderByIdAsc(positionJson)
+                : repository.findFirstByRawDataRefIdAndPositionOrderByIdAsc(rawDataRefId, positionJson);
     }
 
     private Map<String, Object> buildPosition(JsonByteRangeLocator.ByteRange byteRange, String jsonPointer) {

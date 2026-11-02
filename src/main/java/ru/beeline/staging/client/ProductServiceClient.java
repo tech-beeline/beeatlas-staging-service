@@ -13,6 +13,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 import ru.beeline.staging.product.dto.ContainerByCodeSummary;
 import ru.beeline.staging.product.dto.OperationSearchResponse;
 import ru.beeline.staging.product.dto.ProductAliasSummary;
+import ru.beeline.staging.product.dto.ProductInterfaceSummary;
 import ru.beeline.staging.product.dto.ProductSummary;
 import ru.beeline.staging.product.dto.search.MatchedArchOperation;
 import ru.beeline.staging.product.dto.search.OperationMatchCandidate;
@@ -85,6 +86,20 @@ public class ProductServiceClient {
             return containers != null ? List.of(containers) : List.of();
         } catch (Exception e) {
             throw new IllegalStateException("Failed to fetch containers by codes: url=" + url + " — " + e.getMessage(), e);
+        }
+    }
+
+    public List<ProductInterfaceSummary> listInterfacesByProduct(String alias) {
+        String url = UriComponentsBuilder.fromHttpUrl(baseUrl + "/api/v1/product/{alias}/interface/arch")
+                .buildAndExpand(alias)
+                .toUriString();
+        log.info("Fetching product interfaces: alias={} url={}", alias, url);
+        try {
+            ProductInterfaceSummary[] interfaces = restTemplate.getForObject(url, ProductInterfaceSummary[].class);
+            return interfaces != null ? List.of(interfaces) : List.of();
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to fetch product interfaces: alias=" + alias
+                    + " url=" + url + " — " + e.getMessage(), e);
         }
     }
 

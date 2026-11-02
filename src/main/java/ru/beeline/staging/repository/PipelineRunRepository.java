@@ -32,6 +32,11 @@ public interface PipelineRunRepository extends JpaRepository<PipelineRun, Long> 
             Long configurationId, Pageable pageable);
     Optional<PipelineRun> findFirstByArtifactUidAndArtifactTypeAndStatusNotInOrderByStartedAtDesc(
             String artifactUid, String artifactType, List<String> statuses);
+    @Query("SELECT count(r) FROM PipelineRun r WHERE r.createdByUserId = :authorId " +
+           "AND r.artifactUid IS NOT NULL AND r.sourceId = :sourceId AND r.status NOT IN :statuses")
+    long countActiveRunsByAuthorAndSource(@Param("authorId") Integer authorId,
+                                          @Param("sourceId") Integer sourceId,
+                                          @Param("statuses") List<String> statuses);
     @Query("SELECT r FROM PipelineRun r WHERE r.artifactUid IS NULL AND r.status <> 'completed' AND r.status <> 'failed' AND r.status <> 'cancelled'")
     List<PipelineRun> findAllActiveScans();
     @Query(value = "SELECT DISTINCT ON (configuration_id) configuration_id AS configId, completed_at AS completedAt " +

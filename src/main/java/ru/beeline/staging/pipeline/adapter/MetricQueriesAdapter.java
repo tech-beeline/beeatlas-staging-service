@@ -9,9 +9,6 @@ import org.springframework.stereotype.Component;
 import ru.beeline.staging.grafana.GrafanaClient;
 import ru.beeline.staging.grafana.dto.GrafanaDatasource;
 import ru.beeline.staging.repository.RawDataRefRepository;
-import ru.beeline.staging.sparx.MetricQueriesEntityTypeResolver;
-import ru.beeline.staging.sparx.SparxMetricQueriesRepository;
-import ru.beeline.staging.sparx.dto.MetricQueriesSourceMeta;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -30,11 +27,11 @@ public class MetricQueriesAdapter implements ArtifactAdapter {
 
     private static final String DATASOURCE_VARIABLE_NAME = "DATASOURCE";
     private static final String DATASOURCE_PLACEHOLDER   = "${DATASOURCE}";
+    private static final String MANUAL_SOURCE_SYSTEM     = "beeatlas-ui";
 
-    private final SparxMetricQueriesRepository sparxMetricQueriesRepository;
-    private final GrafanaClient                grafanaClient;
-    private final RawDataRefRepository         rawDataRefRepository;
-    private final ObjectMapper                 objectMapper;
+    private final GrafanaClient        grafanaClient;
+    private final RawDataRefRepository rawDataRefRepository;
+    private final ObjectMapper         objectMapper;
 
     private final Map<String, String> dashboardCache = new ConcurrentHashMap<>();
     private final Map<String, List<GrafanaDatasource>> datasourceCache = new ConcurrentHashMap<>();
@@ -44,30 +41,31 @@ public class MetricQueriesAdapter implements ArtifactAdapter {
     public String moduleCode() { return MODULE_CODE; }
 
     @Override
-    public String description() { return "Loads a Grafana dashboard (Full Export) by the object's api-metric-template URL"; }
+    public String description() {
+        return "Loads a Grafana dashboard (Full Export) by the artifact's sourceMetric URL";
+    }
 
     @Override
     public Map<String, Object> load(String artifactUid, String sourceId, StageContext context) throws Exception {
-        MetricQueriesSourceMeta source = sparxMetricQueriesRepository.findByUid(artifactUid)
-                .orElseThrow(() -> new IllegalStateException(
-                        "Object no longer carries api-metric-template in Sparx EA: uid=" + artifactUid));
+        String apiMetricTemplateUrl = context.payloadText("apiMetricTemplateUrl");
+        if (apiMetricTemplateUrl == null || apiMetricTemplateUrl.isBlank()) {
+            throw new IllegalStateException(
+                    "Artifact metadata has no apiMetricTemplateUrl (sourceMetric): uid=" + artifactUid);
+        }
 
-        Map<String, Object> sparxMetadata = new LinkedHashMap<>();
-        sparxMetadata.put("entity_type", MetricQueriesEntityTypeResolver.resolve(source));
-        sparxMetadata.put("name", source.getName());
-        sparxMetadata.put("apiMetricTemplateUrl", source.getApiMetricTemplate());
+        Map<String, Object> sourceMetadata = new LinkedHashMap<>();
+        sourceMetadata.put("entity_type", context.payloadText("entity_type"));
+        sourceMetadata.put("name", context.payloadText("name"));
+        sourceMetadata.put("apiMetricTemplateUrl", apiMetricTemplateUrl);
 
-        String dashboardUid = GrafanaClient.extractDashboardUid(source.getApiMetricTemplate());
-        String dashboardJson = dashboardCache.computeIfAbsent(dashboardUid, uid -> {
-            log.info("Fetching Grafana dashboard uid={} for artifactUid={}", uid, artifactUid);
-            return grafanaClient.getDashboardByUID(uid);
-        });
+        String dashboardUid = GrafanaClient.extractDashboardUid(apiMetricTemplateUrl);
+        String dashboardJson = loadDashboardJson(dashboardUid, artifactUid, context);
         JsonNode dashboardRoot = objectMapper.readTree(dashboardJson);
 
         Map<String, Object> resolvedDatasources = resolveDatasources(dashboardRoot);
 
         Map<String, Object> combined = new LinkedHashMap<>();
-        combined.put("sparxMetadata", sparxMetadata);
+        combined.put("sourceMetadata", sourceMetadata);
         combined.put("grafanaDashboard", dashboardRoot);
         combined.put("resolvedDatasources", resolvedDatasources);
 
@@ -83,6 +81,20 @@ public class MetricQueriesAdapter implements ArtifactAdapter {
                 artifactUid, result.getId(), inserted, content.length);
 
         return Map.of("rawDataRefId", result.getId(), "contentHash", contentHash, "skipped", !inserted);
+    }
+
+    private String loadDashboardJson(String dashboardUid, String artifactUid, StageContext context) {
+        if (MANUAL_SOURCE_SYSTEM.equals(context.sourceCode())) {
+            log.info("Manual run: fetching fresh Grafana dashboard uid={} for artifactUid={}",
+                    dashboardUid, artifactUid);
+            String dashboardJson = grafanaClient.getDashboardByUID(dashboardUid);
+            dashboardCache.put(dashboardUid, dashboardJson);
+            return dashboardJson;
+        }
+        return dashboardCache.computeIfAbsent(dashboardUid, uid -> {
+            log.info("Fetching Grafana dashboard uid={} for artifactUid={}", uid, artifactUid);
+            return grafanaClient.getDashboardByUID(uid);
+        });
     }
 
     private Map<String, Object> resolveDatasources(JsonNode dashboardRoot) {

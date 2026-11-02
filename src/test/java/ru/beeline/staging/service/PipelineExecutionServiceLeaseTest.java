@@ -1,5 +1,6 @@
 package ru.beeline.staging.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -55,7 +56,7 @@ class PipelineExecutionServiceLeaseTest {
 
         service = new PipelineExecutionService(mock(PipelineRunService.class), runRepository, stageLogRepository,
                 mock(PreAdapterStage.class), List.of(publisher), mock(SourceArtefactService.class),
-                new SimpleMeterRegistry(), executors);
+                new SimpleMeterRegistry(), executors, new ObjectMapper());
         service.init();
     }
 

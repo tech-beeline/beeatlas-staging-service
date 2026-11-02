@@ -1,0 +1,512 @@
+/*
+ * Copyright (c) 2024 PJSC VimpelCom
+ */
+
+package ru.beeline.staging.migration;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import ru.beeline.staging.client.ProductServiceClient;
+import ru.beeline.staging.client.SourceMetricClient;
+import ru.beeline.staging.product.dto.ContainerByCodeSummary;
+import ru.beeline.staging.product.dto.ContainerMetricDto;
+import ru.beeline.staging.product.dto.InterfaceMetricDto;
+import ru.beeline.staging.product.dto.ProductAliasSummary;
+import ru.beeline.staging.product.dto.ProductInterfaceSummary;
+import ru.beeline.staging.product.dto.ProductMetricDto;
+import ru.beeline.staging.product.dto.ProductSummary;
+import ru.beeline.staging.product.dto.SourceMetricDto;
+import ru.beeline.staging.sparx.SparxSourceMetricRepository;
+import ru.beeline.staging.sparx.dto.SourceMetricRow;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class SourceMetricMigrationServiceTest {
+
+    private static final String URL_PRODUCT = "https://grafana.example/d/prod-uid/product";
+    private static final String URL_SECOND_PRODUCT = "https://grafana.example/d/prod2-uid/product";
+    private static final String URL_CONTAINER = "https://grafana.example/d/cont-uid/container";
+    private static final String URL_INTERFACE = "https://grafana.example/d-solo/iface-uid/interface";
+
+    @TempDir
+    Path tempDir;
+
+    private final SparxSourceMetricRepository sparxRepository = mock(SparxSourceMetricRepository.class);
+    private final SourceMetricClient sourceMetricClient = mock(SourceMetricClient.class);
+    private final ProductServiceClient productServiceClient = mock(ProductServiceClient.class);
+
+    private SourceMetricMigrationService service() {
+        return service(tempDir.resolve("reports").toString());
+    }
+
+    private SourceMetricMigrationService service(String reportDir) {
+        return new SourceMetricMigrationService(sparxRepository, sourceMetricClient, productServiceClient,
+                new ObjectMapper().findAndRegisterModules(), reportDir);
+    }
+
+    @Test
+    @DisplayName("Переносит product/container/interface, возвращает успешный отчёт и файлы")
+    void migratesSupportedEntities() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT),
+                row(2, "billing", "C4_Container", null, URL_CONTAINER),
+                row(3, "pay-api", null, "Interface", URL_INTERFACE),
+                row(4, "legacy", null, "Class", "https://grafana.example/d/legacy/x")));
+
+        when(sourceMetricClient.fetchAll()).thenReturn(empty(), afterMigration());
+        when(productServiceClient.getByAliases(anyList())).thenReturn(List.of(productAlias(10, "beeatlas")));
+        when(productServiceClient.getContainersByCodes(anyList()))
+                .thenReturn(List.of(container(20, "billing")));
+        when(productServiceClient.listProducts()).thenReturn(List.of(product("beeatlas")));
+        when(productServiceClient.listInterfacesByProduct("beeatlas"))
+                .thenReturn(List.of(interfaceSummary(30, "pay-api")));
+
+        SourceMetricMigrationReport report = service().migrate(false);
+
+        assertThat(report.isSuccessful()).isTrue();
+        assertThat(report.isCurrentStateAvailable()).isTrue();
+        assertThat(report.getErrors()).isEmpty();
+        assertThat(report.getSummary())
+                .containsEntry("totalEaObjects", 4)
+                .containsEntry("create", 3)
+                .containsEntry("success", 3)
+                .containsEntry("failed", 0)
+                .containsEntry("skipped", 1)
+                .containsEntry("errors", 0)
+                .containsEntry("applied", 3)
+                .containsEntry("verifyMismatch", 0);
+
+        verify(sourceMetricClient).updateSourceMetric("product", 10L, URL_PRODUCT);
+        verify(sourceMetricClient).updateSourceMetric("container", 20L, URL_CONTAINER);
+        verify(sourceMetricClient).updateSourceMetric("interface", 30L, URL_INTERFACE);
+        assertThat(report.getItems()).filteredOn(item -> "SUCCESS".equals(item.getOutcome())).hasSize(3);
+        assertThat(report.getItems()).filteredOn(item -> "SKIPPED".equals(item.getOutcome())).hasSize(1);
+        assertThat(report.getSnapshotPath()).isNotNull();
+        assertThat(report.getReportPath()).isNotNull();
+        assertThat(report.getCsvPath()).isNotNull();
+        assertThat(Files.exists(Path.of(report.getSnapshotPath()))).isTrue();
+        assertThat(Files.exists(Path.of(report.getReportPath()))).isTrue();
+        assertThat(Files.exists(Path.of(report.getCsvPath()))).isTrue();
+    }
+
+    @Test
+    @DisplayName("dry-run не вызывает PUT, действия помечаются PLANNED")
+    void dryRunDoesNotWrite() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT)));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+        when(productServiceClient.getByAliases(anyList())).thenReturn(List.of(productAlias(10, "beeatlas")));
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.isDryRun()).isTrue();
+        assertThat(report.isSuccessful()).isTrue();
+        assertThat(report.getSummary())
+                .containsEntry("create", 1)
+                .containsEntry("planned", 1)
+                .containsEntry("applied", 0);
+        assertThat(report.getItems()).allMatch(item -> !item.isApplied());
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("CREATE");
+                    assertThat(item.getOutcome()).isEqualTo("PLANNED");
+                    assertThat(item.isSuccess()).isFalse();
+                });
+        verify(sourceMetricClient, never()).updateSourceMetric(eq("product"), eq(10L), eq(URL_PRODUCT));
+    }
+
+    @Test
+    @DisplayName("Перезаписывает существующее значение и сохраняет старое в отчёте")
+    void overwritesExistingValue() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT)));
+        when(sourceMetricClient.fetchAll()).thenReturn(
+                current("beeatlas", "https://grafana.example/d/old/old"),
+                afterMigration());
+        when(productServiceClient.getByAliases(anyList())).thenReturn(List.of(productAlias(10, "beeatlas")));
+
+        SourceMetricMigrationReport report = service().migrate(false);
+
+        assertThat(report.getSummary())
+                .containsEntry("overwrite", 1)
+                .containsEntry("success", 1)
+                .containsEntry("failed", 0)
+                .containsEntry("applied", 1);
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("OVERWRITE");
+                    assertThat(item.getOutcome()).isEqualTo("SUCCESS");
+                    assertThat(item.isSuccess()).isTrue();
+                    assertThat(item.getOldValue()).isEqualTo("https://grafana.example/d/old/old");
+                    assertThat(item.getNewValue()).isEqualTo(URL_PRODUCT);
+                    assertThat(item.getVerified()).isTrue();
+                });
+    }
+
+    @Test
+    @DisplayName("Повторный запуск идемпотентен: совпадающее значение не пишется")
+    void doesNotWriteEqualValue() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT)));
+        when(sourceMetricClient.fetchAll()).thenReturn(current("beeatlas", URL_PRODUCT));
+        when(productServiceClient.getByAliases(anyList())).thenReturn(List.of(productAlias(10, "beeatlas")));
+
+        SourceMetricMigrationReport report = service().migrate(false);
+
+        assertThat(report.isSuccessful()).isTrue();
+        assertThat(report.getSummary())
+                .containsEntry("unchanged", 1)
+                .containsEntry("success", 1)
+                .containsEntry("applied", 0);
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("UNCHANGED");
+                    assertThat(item.getOutcome()).isEqualTo("SUCCESS");
+                });
+        verify(sourceMetricClient, never()).updateSourceMetric(eq("product"), eq(10L), eq(URL_PRODUCT));
+    }
+
+    @Test
+    @DisplayName("Невалидный URL пропускается с причиной")
+    void skipsInvalidUrl() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "beeatlas", "softwareSystem", null, "not-a-grafana-url")));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.getSummary())
+                .containsEntry("skipInvalidUrl", 1)
+                .containsEntry("skipped", 1)
+                .containsEntry("applied", 0);
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("SKIP_INVALID_URL");
+                    assertThat(item.getOutcome()).isEqualTo("SKIPPED");
+                    assertThat(item.getReason()).contains("Grafana");
+                });
+    }
+
+    @Test
+    @DisplayName("Несколько fdm-сущностей с одним code — конфликт")
+    void detectsAmbiguousTarget() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "pay-api", null, "Interface", URL_INTERFACE)));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+        when(productServiceClient.listProducts()).thenReturn(List.of(product("product-one"), product("product-two")));
+        when(productServiceClient.listInterfacesByProduct("product-one"))
+                .thenReturn(List.of(interfaceSummary(30, "pay-api")));
+        when(productServiceClient.listInterfacesByProduct("product-two"))
+                .thenReturn(List.of(interfaceSummary(31, "pay-api")));
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.getSummary()).containsEntry("skipConflict", 1);
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("SKIP_CONFLICT");
+                    assertThat(item.getOutcome()).isEqualTo("SKIPPED");
+                    assertThat(item.getReason()).contains("multiple fdm-products entities");
+                });
+    }
+
+    @Test
+    @DisplayName("Дубли объектов EA с одинаковым URL: один применяется, второй помечается")
+    void deduplicatesSameUrl() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT),
+                row(2, "beeatlas", "softwareSystem", null, URL_PRODUCT)));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+        when(productServiceClient.getByAliases(anyList())).thenReturn(List.of(productAlias(10, "beeatlas")));
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.getSummary())
+                .containsEntry("create", 1)
+                .containsEntry("skipDuplicate", 1);
+        assertThat(report.getItems()).filteredOn(item -> "SKIP_DUPLICATE".equals(item.getStatus()))
+                .singleElement()
+                .satisfies(item -> assertThat(item.getReason()).contains("primary object_id=1"));
+    }
+
+    @Test
+    @DisplayName("Ошибка чтения Sparx EA возвращается в отчёте, без исключения")
+    void returnsReportWhenSparxUnavailable() {
+        when(sparxRepository.findAll()).thenThrow(new IllegalStateException("sparx down"));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+
+        SourceMetricMigrationReport report = service().migrate(false);
+
+        assertThat(report.isSuccessful()).isFalse();
+        assertThat(report.getItems()).isEmpty();
+        assertThat(report.getErrors()).singleElement()
+                .satisfies(error -> {
+                    assertThat(error.getStage()).isEqualTo("SPARX_READ");
+                    assertThat(error.getMessage()).contains("sparx down");
+                });
+    }
+
+    @Test
+    @DisplayName("Недоступность текущих значений пропускает записи и возвращает отчёт")
+    void skipsWritesWhenCurrentStateUnavailable() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT)));
+        when(sourceMetricClient.fetchAll()).thenThrow(new IllegalStateException("fdm-products down"));
+
+        SourceMetricMigrationReport report = service().migrate(false);
+
+        assertThat(report.isSuccessful()).isFalse();
+        assertThat(report.isCurrentStateAvailable()).isFalse();
+        assertThat(report.getSnapshotPath()).isNull();
+        assertThat(report.getErrors()).singleElement()
+                .satisfies(error -> assertThat(error.getStage()).isEqualTo("CURRENT_STATE_READ"));
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("SKIP_CURRENT_STATE_UNAVAILABLE");
+                    assertThat(item.getOutcome()).isEqualTo("SKIPPED");
+                    assertThat(item.getReason()).contains("current source_metric state is unavailable");
+                });
+        verify(sourceMetricClient, never()).updateSourceMetric(anyString(), anyLong(), anyString());
+        verify(productServiceClient, never()).getByAliases(anyList());
+    }
+
+    @Test
+    @DisplayName("Ошибка lookup продуктов не мешает обработке остальных уровней")
+    void continuesWhenProductLookupFails() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT),
+                row(2, "billing", "C4_Container", null, URL_CONTAINER)));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+        when(productServiceClient.getByAliases(anyList())).thenThrow(new IllegalStateException("lookup down"));
+        when(productServiceClient.getContainersByCodes(anyList()))
+                .thenReturn(List.of(container(20, "billing")));
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.isSuccessful()).isFalse();
+        assertThat(report.getErrors()).anySatisfy(error ->
+                assertThat(error.getStage()).isEqualTo("PRODUCT_LOOKUP"));
+        assertThat(report.getItems()).filteredOn(item -> "SKIP_LOOKUP_FAILED".equals(item.getStatus()))
+                .singleElement()
+                .satisfies(item -> assertThat(item.getLevel()).isEqualTo("product"));
+        assertThat(report.getItems()).filteredOn(item -> "PLANNED".equals(item.getOutcome()))
+                .singleElement()
+                .satisfies(item -> assertThat(item.getLevel()).isEqualTo("container"));
+    }
+
+    @Test
+    @DisplayName("Ошибка lookup одного продукта не мешает остальным интерфейсам")
+    void continuesWhenOneInterfaceLookupFails() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "iface-one", null, "Interface", URL_INTERFACE),
+                row(2, "iface-two", null, "Interface", URL_INTERFACE)));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+        when(productServiceClient.listProducts()).thenReturn(List.of(product("product-one"), product("product-two")));
+        when(productServiceClient.listInterfacesByProduct("product-one"))
+                .thenThrow(new IllegalStateException("interface lookup down"));
+        when(productServiceClient.listInterfacesByProduct("product-two"))
+                .thenReturn(List.of(interfaceSummary(30, "iface-one")));
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.isSuccessful()).isFalse();
+        assertThat(report.getErrors()).anySatisfy(error ->
+                assertThat(error.getStage()).isEqualTo("INTERFACE_LOOKUP"));
+        assertThat(report.getItems()).filteredOn(item -> "SKIP_LOOKUP_FAILED".equals(item.getStatus()))
+                .singleElement()
+                .satisfies(item -> assertThat(item.getUid()).isEqualTo("iface-two"));
+        assertThat(report.getItems()).filteredOn(item -> "PLANNED".equals(item.getOutcome()))
+                .singleElement()
+                .satisfies(item -> assertThat(item.getUid()).isEqualTo("iface-one"));
+    }
+
+    @Test
+    @DisplayName("Ошибка PUT не прерывает миграцию, остальные записи выполняются")
+    void continuesWhenOneWriteFails() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT),
+                row(2, "second", "softwareSystem", null, URL_SECOND_PRODUCT)));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty(), afterSecondProduct());
+        when(productServiceClient.getByAliases(anyList()))
+                .thenReturn(List.of(productAlias(10, "beeatlas"), productAlias(11, "second")));
+        doThrow(new IllegalStateException("write down"))
+                .doNothing()
+                .when(sourceMetricClient).updateSourceMetric(anyString(), anyLong(), anyString());
+
+        SourceMetricMigrationReport report = service().migrate(false);
+
+        assertThat(report.isSuccessful()).isFalse();
+        assertThat(report.getErrors()).anySatisfy(error -> {
+            assertThat(error.getStage()).isEqualTo("WRITE");
+            assertThat(error.getMessage()).contains("write down");
+        });
+        assertThat(report.getItems()).filteredOn(item -> "WRITE_FAILED".equals(item.getStatus()))
+                .singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getOutcome()).isEqualTo("FAILED");
+                    assertThat(item.isSuccess()).isFalse();
+                });
+        assertThat(report.getItems()).filteredOn(item -> "SUCCESS".equals(item.getOutcome()))
+                .singleElement()
+                .satisfies(item -> assertThat(item.getUid()).isEqualTo("second"));
+        assertThat(report.getSummary())
+                .containsEntry("failed", 1)
+                .containsEntry("success", 1)
+                .containsEntry("applied", 1);
+        verify(sourceMetricClient).updateSourceMetric("product", 10L, URL_PRODUCT);
+        verify(sourceMetricClient).updateSourceMetric("product", 11L, URL_SECOND_PRODUCT);
+    }
+
+    @Test
+    @DisplayName("Расхождение после записи фиксируется как FAILED")
+    void reportsReconciliationMismatch() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT)));
+        when(sourceMetricClient.fetchAll()).thenReturn(
+                empty(),
+                current("beeatlas", "https://grafana.example/d/other/other"));
+        when(productServiceClient.getByAliases(anyList())).thenReturn(List.of(productAlias(10, "beeatlas")));
+
+        SourceMetricMigrationReport report = service().migrate(false);
+
+        assertThat(report.isSuccessful()).isFalse();
+        assertThat(report.getSummary())
+                .containsEntry("failed", 1)
+                .containsEntry("verifyMismatch", 1);
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getOutcome()).isEqualTo("FAILED");
+                    assertThat(item.getVerified()).isFalse();
+                    assertThat(item.getReason()).contains("verification failed");
+                });
+    }
+
+    @Test
+    @DisplayName("Ошибка снимка пропускает запись, но возвращает отчёт")
+    void skipsWritesWhenSnapshotCannotBeWritten() throws Exception {
+        Path blocker = tempDir.resolve("blocker");
+        Files.writeString(blocker, "not a directory");
+
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT)));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+        when(productServiceClient.getByAliases(anyList())).thenReturn(List.of(productAlias(10, "beeatlas")));
+
+        SourceMetricMigrationReport report = service(blocker.toString()).migrate(false);
+
+        assertThat(report.isSuccessful()).isFalse();
+        assertThat(report.getErrors()).anySatisfy(error ->
+                assertThat(error.getStage()).isEqualTo("REPORT_DIR"));
+        assertThat(report.getSnapshotPath()).isNull();
+        assertThat(report.getReportPath()).isNull();
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("SKIP_SNAPSHOT_FAILED");
+                    assertThat(item.getOutcome()).isEqualTo("SKIPPED");
+                });
+        verify(sourceMetricClient, never()).updateSourceMetric(anyString(), anyLong(), anyString());
+    }
+
+    private SourceMetricRow row(long id, String uid, String stereotype, String objectType, String url) {
+        return SourceMetricRow.builder()
+                .objectId(id)
+                .eaGuid("guid-" + id)
+                .name("name-" + uid)
+                .alias(uid)
+                .stereotype(stereotype)
+                .objectType(objectType)
+                .uid(uid)
+                .apiMetricTemplate(url)
+                .build();
+    }
+
+    private ProductAliasSummary productAlias(int id, String alias) {
+        ProductAliasSummary product = new ProductAliasSummary();
+        product.setId(id);
+        product.setAlias(alias);
+        return product;
+    }
+
+    private ContainerByCodeSummary container(int id, String code) {
+        ContainerByCodeSummary container = new ContainerByCodeSummary();
+        container.setId(id);
+        container.setCode(code);
+        return container;
+    }
+
+    private ProductSummary product(String alias) {
+        ProductSummary product = new ProductSummary();
+        product.setAlias(alias);
+        return product;
+    }
+
+    private ProductInterfaceSummary interfaceSummary(int id, String code) {
+        ProductInterfaceSummary productInterface = new ProductInterfaceSummary();
+        productInterface.setId(id);
+        productInterface.setCode(code);
+        return productInterface;
+    }
+
+    private SourceMetricDto empty() {
+        return new SourceMetricDto();
+    }
+
+    private SourceMetricDto afterMigration() {
+        SourceMetricDto dto = new SourceMetricDto();
+
+        ProductMetricDto product = new ProductMetricDto();
+        product.setId(10L);
+        product.setAlias("beeatlas");
+        product.setSourceMetric(URL_PRODUCT);
+        dto.setProducts(List.of(product));
+
+        ContainerMetricDto container = new ContainerMetricDto();
+        container.setId(20L);
+        container.setCode("billing");
+        container.setSourceMetric(URL_CONTAINER);
+        dto.setContainers(List.of(container));
+
+        InterfaceMetricDto iface = new InterfaceMetricDto();
+        iface.setId(30L);
+        iface.setCode("pay-api");
+        iface.setSourceMetric(URL_INTERFACE);
+        dto.setInterfaces(List.of(iface));
+
+        return dto;
+    }
+
+    private SourceMetricDto afterSecondProduct() {
+        SourceMetricDto dto = new SourceMetricDto();
+        ProductMetricDto product = new ProductMetricDto();
+        product.setId(11L);
+        product.setAlias("second");
+        product.setSourceMetric(URL_SECOND_PRODUCT);
+        dto.setProducts(List.of(product));
+        return dto;
+    }
+
+    private SourceMetricDto current(String alias, String url) {
+        SourceMetricDto dto = new SourceMetricDto();
+        ProductMetricDto product = new ProductMetricDto();
+        product.setId(10L);
+        product.setAlias(alias);
+        product.setSourceMetric(url);
+        dto.setProducts(List.of(product));
+        return dto;
+    }
+}

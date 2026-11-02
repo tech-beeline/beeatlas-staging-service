@@ -39,6 +39,7 @@ class MetricQueriesPublisherTest {
 
         assertThat(summary).containsEntry("published", true);
         verify(publishClient).publish(any(MetricQueriesObjectPublish.class), eq(42L));
+        verify(rawDataRefRepository).clearCanonicalSnapshotJson(42L);
     }
 
     @Test
@@ -48,6 +49,17 @@ class MetricQueriesPublisherTest {
 
         assertThat(publisher.publish("РБС", "metric-queries", 42L, 7L)).containsEntry("published", false);
         verify(publishClient, never()).publish(any(), anyLong());
+        verify(rawDataRefRepository, never()).clearCanonicalSnapshotJson(anyLong());
+    }
+
+    @Test
+    @DisplayName("Снимок не очищается, если публикация не удалась")
+    void keepsSnapshotWhenPublishFails() throws Exception {
+        when(rawDataRefRepository.findById(42L)).thenReturn(Optional.of(refWith("{}")));
+        when(publishClient.publish(any(MetricQueriesObjectPublish.class), anyLong())).thenReturn(false);
+
+        assertThat(publisher.publish("РБС", "metric-queries", 42L, 7L)).containsEntry("published", false);
+        verify(rawDataRefRepository, never()).clearCanonicalSnapshotJson(anyLong());
     }
 
     @Test

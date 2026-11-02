@@ -14,6 +14,8 @@ import org.springframework.web.bind.annotation.*;
 import ru.beeline.staging.domain.Configuration;
 import ru.beeline.staging.domain.PipelineRun;
 import ru.beeline.staging.dto.notice.NoticeType;
+import ru.beeline.staging.migration.SourceMetricMigrationReport;
+import ru.beeline.staging.migration.SourceMetricMigrationService;
 import ru.beeline.staging.repository.ConfigurationRepository;
 import ru.beeline.staging.repository.PipelineRunRepository;
 import ru.beeline.staging.service.ArtifactNoticeService;
@@ -24,7 +26,6 @@ import ru.beeline.staging.worker.PipelineTickScheduler;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.NoSuchElementException;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -39,9 +40,24 @@ public class AdminController {
     private final PipelineRunService       pipelineRunService;
     private final PipelineRunRepository    pipelineRunRepository;
     private final ArtifactNoticeService    noticeService;
+    private final SourceMetricMigrationService sourceMetricMigrationService;
 
     @Value("${staging.recovery.max-auto-retries:3}")
     private int maxAutoRetries;
+
+    @PostMapping("/migrate/source-metric")
+    public ResponseEntity<?> migrateSourceMetric(
+            @RequestParam(defaultValue = "true") boolean dryRun) {
+        try {
+            SourceMetricMigrationReport report = sourceMetricMigrationService.migrate(dryRun);
+            return ResponseEntity.ok(report);
+        } catch (Exception e) {
+            log.error("Source metric migration failed unexpectedly: {}", e.getMessage(), e);
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("errorMessage", e.getMessage());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
+        }
+    }
 
     @PostMapping("/scan/e2e")
     public ResponseEntity<Map<String, Object>> scanE2E() {
@@ -74,15 +90,18 @@ public class AdminController {
         }
 
         if (run.getArtifactUid() == null) {
-            Configuration config = configurationRepository.findById(run.getConfigurationId())
-                    .orElseThrow(() -> new NoSuchElementException("Configuration not found: " + run.getConfigurationId()));
+            Configuration config = run.getConfigurationId() == null ? null
+                    : configurationRepository.findById(run.getConfigurationId()).orElse(null);
+            if (config == null) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
+                        "error", "Pipeline run has no resolvable configuration", "runId", runId));
+            }
             pipelineTickScheduler.startScan(config);
             log.info("Re-ran scan for pipelineRunId={}", runId);
             return ResponseEntity.accepted().body(Map.of("restarted", true));
         }
 
-        String configCode = configurationRepository.findById(run.getConfigurationId())
-                .map(Configuration::getCode).orElse(null);
+        String configCode = configCodeOf(run);
         pipelineRunService.retryFailedRun(runId);
         pipelineExecutionService.submitArtifactChain(runId, run.getArtifactType(), configCode);
         log.info("Retried pipelineRunId={}", runId);
@@ -122,8 +141,7 @@ public class AdminController {
                 artifactType, maxAutoRetries, PageRequest.of(0, limit));
         int retried = 0;
         for (PipelineRun run : blocked) {
-            String configCode = configurationRepository.findById(run.getConfigurationId())
-                    .map(Configuration::getCode).orElse(null);
+            String configCode = configCodeOf(run);
             try {
                 pipelineRunService.retryFailedRun(run.getId());
                 pipelineExecutionService.submitArtifactChain(run.getId(), run.getArtifactType(), configCode);
@@ -176,5 +194,11 @@ public class AdminController {
                 .collect(Collectors.toList());
 
         return ResponseEntity.ok(result);
+    }
+
+    private String configCodeOf(PipelineRun run) {
+        return run.getConfigurationId() == null ? null
+                : configurationRepository.findById(run.getConfigurationId())
+                        .map(Configuration::getCode).orElse(null);
     }
 }

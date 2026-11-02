@@ -20,7 +20,7 @@ public class RawDataContextEntity {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "raw_data_ref_id", nullable = false)
+    @Column(name = "raw_data_ref_id")
     private Long rawDataRefId;
 
     @JdbcTypeCode(SqlTypes.JSON)

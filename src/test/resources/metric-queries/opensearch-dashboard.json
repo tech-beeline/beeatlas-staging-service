@@ -1,0 +1,377 @@
+{
+    "annotations": {
+        "list": [
+            {
+                "builtIn": 1,
+                "datasource": {
+                    "type": "grafana",
+                    "uid": "-- Grafana --"
+                },
+                "enable": true,
+                "hide": true,
+                "iconColor": "rgba(0, 211, 255, 1)",
+                "name": "Annotations & Alerts",
+                "target": {
+                    "limit": 100,
+                    "matchAny": false,
+                    "tags": [],
+                    "type": "dashboard"
+                },
+                "type": "dashboard"
+            }
+        ]
+    },
+    "editable": true,
+    "fiscalYearStartMonth": 0,
+    "graphTooltip": 0,
+    "id": 9946,
+    "links": [],
+    "liveNow": false,
+    "panels": [
+        {
+            "datasource": {
+                "type": "elasticsearch",
+                "uid": "${DATASOURCE}"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "custom": {
+                        "axisCenteredZero": false,
+                        "axisColorMode": "text",
+                        "axisLabel": "",
+                        "axisPlacement": "auto",
+                        "barAlignment": 0,
+                        "drawStyle": "line",
+                        "fillOpacity": 0,
+                        "gradientMode": "none",
+                        "hideFrom": {
+                            "legend": false,
+                            "tooltip": false,
+                            "viz": false
+                        },
+                        "lineInterpolation": "linear",
+                        "lineWidth": 1,
+                        "pointSize": 5,
+                        "scaleDistribution": {
+                            "type": "linear"
+                        },
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "group": "A",
+                            "mode": "none"
+                        },
+                        "thresholdsStyle": {
+                            "mode": "off"
+                        }
+                    },
+                    "mappings": [],
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            },
+                            {
+                                "color": "red",
+                                "value": 80
+                            }
+                        ]
+                    }
+                },
+                "overrides": []
+            },
+            "gridPos": {
+                "h": 17,
+                "w": 21,
+                "x": 0,
+                "y": 0
+            },
+            "id": 2,
+            "options": {
+                "legend": {
+                    "calcs": [],
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "single",
+                    "sort": "none"
+                }
+            },
+            "targets": [
+                {
+                    "alias": "P75",
+                    "bucketAggs": [
+                        {
+                            "field": "@timestamp",
+                            "id": "2",
+                            "settings": {
+                                "interval": "5m",
+                                "trimEdges": "1"
+                            },
+                            "type": "date_histogram"
+                        }
+                    ],
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${DATASOURCE}"
+                    },
+                    "editorMode": "code",
+                    "expr": "quantile_over_time(0.75, sum(rate(http_server_requests_seconds_sum{status=\"200\", uri=\"$URI\"}[5m]))) * 1000 / (sum(rate(http_server_requests_seconds_count{status=\"200\", uri=\"$URI\"}[5m])) > 0)[20m]",
+                    "legendFormat": "P75",
+                    "metrics": [
+                        {
+                            "field": "json.request_time",
+                            "id": "1",
+                            "settings": {
+                                "percents": [
+                                    "75"
+                                ],
+                                "script": "_value*1000"
+                            },
+                            "type": "percentiles"
+                        }
+                    ],
+                    "query": "json.host.keyword:/.*dashboard-prod-eafdmmart.apps.yd-m3-k21.vimpelcom.ru/ json.request_uri.keyword: /${REGEX_URI:raw}/ AND json.request_method: \"$METHOD\" AND json.status: [100 TO 299] 404",
+                    "range": true,
+                    "refId": "A75",
+                    "timeField": "@timestamp"
+                },
+                {
+                    "alias": "P95",
+                    "bucketAggs": [
+                        {
+                            "field": "@timestamp",
+                            "id": "2",
+                            "settings": {
+                                "interval": "5m",
+                                "trimEdges": "1"
+                            },
+                            "type": "date_histogram"
+                        }
+                    ],
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${DATASOURCE}"
+                    },
+                    "editorMode": "code",
+                    "expr": "quantile_over_time(0.95, sum(rate(http_server_requests_seconds_sum{status=\"200\", uri=\"$URI\"}[5m]))) * 1000 / (sum(rate(http_server_requests_seconds_count{status=\"200\", uri=\"$URI\"}[5m])) > 0)[20m]",
+                    "hide": false,
+                    "legendFormat": "P95",
+                    "metrics": [
+                        {
+                            "field": "json.request_time",
+                            "id": "1",
+                            "settings": {
+                                "percents": [
+                                    "95"
+                                ],
+                                "script": "_value*1000"
+                            },
+                            "type": "percentiles"
+                        }
+                    ],
+                    "query": "json.host.keyword:/.*dashboard-prod-eafdmmart.apps.yd-m3-k21.vimpelcom.ru/ json.request_uri.keyword: /${REGEX_URI:raw}/ AND json.request_method: \"$METHOD\" AND json.status: [100 TO 299] 404",
+                    "range": true,
+                    "refId": "A95",
+                    "timeField": "@timestamp"
+                },
+                {
+                    "alias": "RATE_TOTAL",
+                    "bucketAggs": [
+                        {
+                            "field": "@timestamp",
+                            "id": "2",
+                            "settings": {
+                                "interval": "5m",
+                                "trimEdges": "1"
+                            },
+                            "type": "date_histogram"
+                        }
+                    ],
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${DATASOURCE}"
+                    },
+                    "editorMode": "code",
+                    "expr": "sum (delta (http_server_requests_seconds_count{uri=\"$URI\"}[5m]))",
+                    "hide": false,
+                    "legendFormat": "TOTAL_COUNT",
+                    "metrics": [
+                        {
+                            "id": "1",
+                            "type": "count"
+                        }
+                    ],
+                    "query": "json.host.keyword:/.*dashboard-prod-eafdmmart.apps.yd-m3-k21.vimpelcom.ru/ json.request_uri.keyword: /${REGEX_URI:raw}/ AND json.request_method: \"$METHOD\"",
+                    "range": true,
+                    "refId": "B",
+                    "timeField": "@timestamp"
+                },
+                {
+                    "alias": "ERROR_RATE",
+                    "bucketAggs": [
+                        {
+                            "field": "@timestamp",
+                            "id": "2",
+                            "settings": {
+                                "interval": "5m",
+                                "trimEdges": "1"
+                            },
+                            "type": "date_histogram"
+                        }
+                    ],
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${DATASOURCE}"
+                    },
+                    "editorMode": "code",
+                    "expr": "sum (delta (http_server_requests_seconds_count{status !=\"200\", uri=\"$URI\"}[5m]))",
+                    "hide": false,
+                    "legendFormat": "ERROR_COUNT",
+                    "metrics": [
+                        {
+                            "id": "1",
+                            "type": "count"
+                        }
+                    ],
+                    "query": "json.host.keyword:/.*dashboard-prod-eafdmmart.apps.yd-m3-k21.vimpelcom.ru/ json.request_uri.keyword: /${REGEX_URI:raw}/ AND json.request_method: \"$METHOD\" AND json.status: [500 TO 599]",
+                    "range": true,
+                    "refId": "C",
+                    "timeField": "@timestamp"
+                },
+                {
+                    "alias": "CLIENT_ERROR",
+                    "bucketAggs": [
+                        {
+                            "field": "@timestamp",
+                            "id": "2",
+                            "settings": {
+                                "interval": "auto"
+                            },
+                            "type": "date_histogram"
+                        }
+                    ],
+                    "datasource": {
+                        "type": "elasticsearch",
+                        "uid": "${DATASOURCE}"
+                    },
+                    "hide": false,
+                    "metrics": [
+                        {
+                            "id": "1",
+                            "type": "count"
+                        }
+                    ],
+                    "query": "json.host.keyword:/.*dashboard-prod-eafdmmart.apps.yd-m3-k21.vimpelcom.ru/ json.request_uri.keyword: /${REGEX_URI:raw}/ AND json.request_method: \"$METHOD\" AND json.status: [400 TO 499]",
+                    "refId": "E4xx",
+                    "timeField": "@timestamp"
+                }
+            ],
+            "title": "Настройки мониторинга API из opensearch",
+            "type": "timeseries"
+        }
+    ],
+    "refresh": "",
+    "revision": 1,
+    "schemaVersion": 38,
+    "style": "dark",
+    "tags": [
+        "my_tag"
+    ],
+    "templating": {
+        "list": [
+            {
+                "current": {
+                    "selected": false,
+                    "text": "GET",
+                    "value": "GET"
+                },
+                "hide": 0,
+                "name": "METHOD",
+                "options": [
+                    {
+                        "selected": true,
+                        "text": "GET",
+                        "value": "GET"
+                    }
+                ],
+                "query": "GET",
+                "skipUrlSync": false,
+                "type": "textbox"
+            },
+            {
+                "current": {
+                    "selected": false,
+                    "text": "/api/v4/systems/{code}",
+                    "value": "/api/v4/systems/{code}"
+                },
+                "hide": 0,
+                "name": "URI",
+                "options": [
+                    {
+                        "selected": true,
+                        "text": "/api/v4/systems/{code}",
+                        "value": "/api/v4/systems/{code}"
+                    }
+                ],
+                "query": "/api/v4/systems/{code}",
+                "skipUrlSync": false,
+                "type": "textbox"
+            },
+            {
+                "current": {
+                    "selected": false,
+                    "text": "/\\/api\\/v4\\/systems\\/(.*)/",
+                    "value": "/\\/api\\/v4\\/systems\\/(.*)/"
+                },
+                "hide": 0,
+                "name": "REGEX_URI",
+                "options": [
+                    {
+                        "selected": true,
+                        "text": "/\\/api\\/v4\\/systems\\/(.*)/",
+                        "value": "/\\/api\\/v4\\/systems\\/(.*)/"
+                    }
+                ],
+                "query": "/\\/api\\/v4\\/systems\\/(.*)/",
+                "skipUrlSync": false,
+                "type": "textbox"
+            },
+            {
+                "current": {
+                    "selected": true,
+                    "text": "logstash-ingress-provider-ia-monitoring",
+                    "value": "logstash-ingress-provider-ia-monitoring"
+                },
+                "hide": 0,
+                "includeAll": false,
+                "multi": false,
+                "name": "DATASOURCE",
+                "options": [],
+                "query": "elasticsearch",
+                "queryValue": "",
+                "refresh": 1,
+                "regex": "",
+                "skipUrlSync": false,
+                "type": "datasource"
+            }
+        ]
+    },
+    "time": {
+        "from": "now-6h",
+        "to": "now"
+    },
+    "timepicker": {},
+    "timezone": "",
+    "title": "opensearch-template-api-queries",
+    "uid": "hwzG1EcNz",
+    "version": 19,
+    "weekStart": ""
+}

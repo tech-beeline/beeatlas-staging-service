@@ -45,6 +45,11 @@ public class MetricQueriesPublisher implements ArtifactPublisher {
         MetricQueriesObjectPublish snapshot =
                 objectMapper.readValue(canonicalSnapshotJson, MetricQueriesObjectPublish.class);
         boolean published = publishClient.publish(snapshot, rawDataRefId);
+        if (published) {
+            rawDataRefRepository.clearCanonicalSnapshotJson(rawDataRefId);
+            log.info("Cleared canonicalSnapshotJson for rawDataRefId={} after successful publish (uid={})",
+                    rawDataRefId, artifactUid);
+        }
         return Map.of("published", published);
     }
 }
