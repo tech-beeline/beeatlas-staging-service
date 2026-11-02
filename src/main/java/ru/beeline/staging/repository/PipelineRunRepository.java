@@ -199,4 +199,9 @@ public interface PipelineRunRepository extends JpaRepository<PipelineRun, Long> 
            "r.completedAt = NULL, r.ownerId = NULL, r.leaseExpiresAt = NULL, r.blockedAt = NULL, " +
            "r.resumeCount = 0 WHERE r.id = :id")
     void markRetrying(@Param("id") Long id);
+
+    @Transactional
+    @Modifying
+    @Query("UPDATE PipelineRun r SET r.retryCount = 0 WHERE r.id = :id")
+    void resetRetryCount(@Param("id") Long id);
 }
