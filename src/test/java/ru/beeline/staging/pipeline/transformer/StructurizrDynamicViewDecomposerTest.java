@@ -332,6 +332,13 @@ class StructurizrDynamicViewDecomposerTest {
         assertThat(roots.get(1).calls()).extracting(StructurizrSequencePauseContext.Call::name)
                 .containsExactly("/c");
         assertThat(roots).extracting(call -> call.match().connectionOperationId()).containsExactly(20, 20);
+        // order в дереве — с нуля среди детей узла, callOrder связи в каноне продолжает нумерацию по операции
+        assertThat(roots).extracting(StructurizrSequencePauseContext.Call::order).containsExactly(0, 1);
+        assertThat(roots.get(0).calls().get(0).order()).isZero();
+        assertThat(roots.get(1).calls().get(0).order()).isZero();
+        assertThat(result.snapshot().getScenarios().get(0).getOperationRelations())
+                .extracting(E2ESequenceSnapshot.OperationRelationDraft::getCallOrder)
+                .containsExactly(0, 0, 1, 1);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<OperationMatchCandidate>> captor = ArgumentCaptor.forClass(List.class);

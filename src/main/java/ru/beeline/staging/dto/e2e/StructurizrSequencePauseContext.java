@@ -26,7 +26,8 @@ public record StructurizrSequencePauseContext(String alias, String branch, Long 
     }
 
     /**
-     * Узел дерева: вызов, попавший в operation_relations. order — callOrder связи, productAlias — продукт
+     * Узел дерева: вызов, попавший в operation_relations. order — номер среди детей родительского узла с нуля,
+     * productAlias — продукт
      * получателя на диаграмме, calls — вызовы, сделанные, пока этот узел был активной операцией получателя.
      */
     @JsonInclude(JsonInclude.Include.ALWAYS)

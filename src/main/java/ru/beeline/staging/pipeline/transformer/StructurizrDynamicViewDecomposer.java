@@ -561,11 +561,14 @@ public class StructurizrDynamicViewDecomposer {
             relation.setContext(call.pointer());
             snapshot.getOperationRelations().add(relation);
 
-            // узел дерева паузы: ребёнок того узла, который сейчас активная операция вызывающего
-            StructurizrSequencePauseContext.Call node = new StructurizrSequencePauseContext.Call(callOrder,
-                    call.type(), call.name(), productUid, matchOf(call, match));
+            // узел дерева паузы: ребёнок того узла, который сейчас активная операция вызывающего.
+            // order считается среди детей этого узла: при повторе метода callOrder связи продолжает
+            // нумерацию по операции, а у второго узла дети нумеруются заново с нуля
             StructurizrSequencePauseContext.Call parent = activeNodeByElement.get(call.callerId());
-            (parent == null ? roots : parent.calls()).add(node);
+            List<StructurizrSequencePauseContext.Call> siblings = parent == null ? roots : parent.calls();
+            StructurizrSequencePauseContext.Call node = new StructurizrSequencePauseContext.Call(siblings.size(),
+                    call.type(), call.name(), productUid, matchOf(call, match));
+            siblings.add(node);
 
             activeOperationByElement.put(receiver.id(), operationUid);
             activeNodeByElement.put(receiver.id(), node);
