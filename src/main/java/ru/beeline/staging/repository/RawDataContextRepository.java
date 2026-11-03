@@ -11,4 +11,6 @@ import java.util.Optional;
 
 public interface RawDataContextRepository extends JpaRepository<RawDataContextEntity, Long> {
     Optional<RawDataContextEntity> findFirstByRawDataRefIdAndPositionOrderByIdAsc(Long rawDataRefId, String position);
+
+    Optional<RawDataContextEntity> findFirstByRawDataRefIdIsNullAndPositionOrderByIdAsc(String position);
 }

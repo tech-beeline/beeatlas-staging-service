@@ -69,6 +69,15 @@ public class PipelineRunService {
         runRepository.updateRawDataRefId(runId, rawDataRefId);
     }
 
+    @Transactional
+    public void setPayload(Long runId, String payloadJson) {
+        if (payloadJson == null || payloadJson.isBlank()) return;
+        runRepository.findById(runId).ifPresent(run -> {
+            run.setPayload(payloadJson);
+            runRepository.save(run);
+        });
+    }
+
     public boolean isAlreadyCompleted(Long runId) {
         return runRepository.findById(runId)
                 .map(run -> "completed".equals(run.getStatus()))

@@ -61,7 +61,13 @@ public class PreAdapterStage {
             if (adapter == null) {
                 throw new IllegalStateException("No ArtifactPreAdapter registered for moduleCode=" + moduleCode);
             }
-            found = adapter.scan(config);
+            ArtifactPreAdapter.ScanResult result = adapter.scanWithNotices(config);
+            found = result.found();
+            if (!result.notices().isEmpty()) {
+                pipelineRunService.saveNotices(null, result.notices());
+                log.info("Pre-adapter persisted {} scan-level notice(s) for configId={}",
+                        result.notices().size(), config.getId());
+            }
         } catch (Exception e) {
             Throwable cause = e;
             while (cause.getCause() != null && cause.getCause() != cause) {

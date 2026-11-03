@@ -1,0 +1,851 @@
+/*
+ * Copyright (c) 2024 PJSC VimpelCom
+ */
+
+package ru.beeline.staging.migration;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import ru.beeline.staging.client.ProductServiceClient;
+import ru.beeline.staging.client.SourceMetricClient;
+import ru.beeline.staging.product.dto.ContainerByCodeSummary;
+import ru.beeline.staging.product.dto.ContainerMetricDto;
+import ru.beeline.staging.product.dto.InterfaceMetricDto;
+import ru.beeline.staging.product.dto.ProductAliasSummary;
+import ru.beeline.staging.product.dto.ProductInterfaceSummary;
+import ru.beeline.staging.product.dto.ProductMetricDto;
+import ru.beeline.staging.product.dto.ProductSummary;
+import ru.beeline.staging.product.dto.SourceMetricDto;
+import ru.beeline.staging.sparx.SparxSourceMetricRepository;
+import ru.beeline.staging.sparx.dto.SourceMetricRow;
+
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+@Slf4j
+@Service
+public class SourceMetricMigrationService {
+
+    private static final Pattern GRAFANA_DASHBOARD_PATTERN = Pattern.compile("/d(?:-solo)?/([^/?#]+)");
+    private static final DateTimeFormatter RUN_ID_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
+
+    private static final String ENTITY_PRODUCT = SourceMetricEntityTypeResolver.PRODUCT;
+    private static final String ENTITY_CONTAINER = SourceMetricEntityTypeResolver.CONTAINER;
+    private static final String ENTITY_INTERFACE = SourceMetricEntityTypeResolver.INTERFACE;
+
+    private static final String STAGE_SPARX_READ = "SPARX_READ";
+    private static final String STAGE_CURRENT_STATE_READ = "CURRENT_STATE_READ";
+    private static final String STAGE_PRODUCT_LOOKUP = "PRODUCT_LOOKUP";
+    private static final String STAGE_CONTAINER_LOOKUP = "CONTAINER_LOOKUP";
+    private static final String STAGE_INTERFACE_LOOKUP = "INTERFACE_LOOKUP";
+    private static final String STAGE_WRITE = "WRITE";
+    private static final String STAGE_RECONCILE = "RECONCILE";
+    private static final String STAGE_REPORT_DIR = "REPORT_DIR";
+    private static final String STAGE_SNAPSHOT_WRITE = "SNAPSHOT_WRITE";
+    private static final String STAGE_REPORT_WRITE = "REPORT_WRITE";
+
+    private final SparxSourceMetricRepository sparxSourceMetricRepository;
+    private final SourceMetricClient sourceMetricClient;
+    private final ProductServiceClient productServiceClient;
+    private final ObjectMapper objectMapper;
+    private final String reportDir;
+
+    public SourceMetricMigrationService(SparxSourceMetricRepository sparxSourceMetricRepository,
+                                        SourceMetricClient sourceMetricClient,
+                                        ProductServiceClient productServiceClient,
+                                        ObjectMapper objectMapper,
+                                        @Value("${staging.migration.source-metric.report-dir}") String reportDir) {
+        this.sparxSourceMetricRepository = sparxSourceMetricRepository;
+        this.sourceMetricClient = sourceMetricClient;
+        this.productServiceClient = productServiceClient;
+        this.objectMapper = objectMapper;
+        this.reportDir = reportDir;
+    }
+
+    public SourceMetricMigrationReport migrate(boolean dryRun) {
+        String startedAt = Instant.now().toString();
+        log.info("Source metric migration started: dryRun={}", dryRun);
+
+        List<SourceMetricMigrationError> errors = new ArrayList<>();
+        List<SourceMetricMigrationItem> items = new ArrayList<>();
+
+        List<SourceMetricRow> rows = readSparxRows(errors);
+        logSparxRows(rows);
+
+        boolean currentStateAvailable = true;
+        SourceMetricDto current = new SourceMetricDto();
+        Map<TargetKey, CurrentValue> currentByKey = Map.of();
+        try {
+            current = sourceMetricClient.fetchAll();
+            currentByKey = indexCurrent(current);
+            log.info("fdm-products current source_metric values received: products={}, containers={}, interfaces={}",
+                    nullSafe(current.getProducts()).size(),
+                    nullSafe(current.getContainers()).size(),
+                    nullSafe(current.getInterfaces()).size());
+        } catch (Exception e) {
+            currentStateAvailable = false;
+            log.error("Source metric migration: failed to fetch current source_metric values", e);
+            addError(errors, STAGE_CURRENT_STATE_READ, null, null, null,
+                    "Failed to fetch current source_metric values from fdm-products: " + e.getMessage(), e);
+        }
+
+        SourceMetricSnapshot snapshot = buildSnapshot(current, startedAt);
+
+        List<Candidate> candidates = new ArrayList<>();
+        Set<String> productUids = new LinkedHashSet<>();
+        Set<String> containerUids = new LinkedHashSet<>();
+        Set<String> interfaceUids = new LinkedHashSet<>();
+
+        for (SourceMetricRow row : rows) {
+            String level = SourceMetricEntityTypeResolver.resolve(row);
+            if (!SourceMetricEntityTypeResolver.isSupported(level)) {
+                items.add(rowItem(row, level, SourceMetricMigrationStatus.SKIP_UNSUPPORTED_LEVEL,
+                        "unsupported entity level: stereotype=" + row.getStereotype()
+                                + ", objectType=" + row.getObjectType()));
+                continue;
+            }
+            if (!isValidGrafanaUrl(row.getApiMetricTemplate())) {
+                items.add(rowItem(row, level, SourceMetricMigrationStatus.SKIP_INVALID_URL,
+                        "not a valid Grafana dashboard URL"));
+                continue;
+            }
+            String uid = trimToNull(row.getUid());
+            if (uid == null) {
+                items.add(rowItem(row, level, SourceMetricMigrationStatus.SKIP_ENTITY_NOT_FOUND, "empty uid"));
+                continue;
+            }
+
+            candidates.add(new Candidate(row, level, uid));
+            if (ENTITY_PRODUCT.equals(level)) {
+                productUids.add(uid);
+            } else if (ENTITY_CONTAINER.equals(level)) {
+                containerUids.add(uid);
+            } else {
+                interfaceUids.add(normalize(uid));
+            }
+        }
+
+        log.info("Sparx source-metric classification: supported={}, unsupportedLevel={}, invalidUrl={}, emptyUid={}",
+                candidates.size(),
+                countStatus(items, SourceMetricMigrationStatus.SKIP_UNSUPPORTED_LEVEL),
+                countStatus(items, SourceMetricMigrationStatus.SKIP_INVALID_URL),
+                countStatus(items, SourceMetricMigrationStatus.SKIP_ENTITY_NOT_FOUND));
+
+        if (!currentStateAvailable) {
+            for (Candidate candidate : candidates) {
+                items.add(rowItem(candidate.row(), candidate.level(),
+                        SourceMetricMigrationStatus.SKIP_CURRENT_STATE_UNAVAILABLE,
+                        "current source_metric state is unavailable; write skipped"));
+            }
+            ReportFiles files = resolveReportFiles(errors);
+            return finalizeReport(dryRun, startedAt, rows.size(), items, errors, false,
+                    false, files, null);
+        }
+
+        Set<String> failedLevels = new LinkedHashSet<>();
+        Map<TargetKey, List<TargetRef>> catalog = buildCatalog(productUids, containerUids, interfaceUids,
+                errors, failedLevels);
+        Map<TargetKey, List<Candidate>> candidatesByTarget = new LinkedHashMap<>();
+
+        for (Candidate candidate : candidates) {
+            TargetKey key = key(candidate.level(), candidate.uid());
+            List<TargetRef> targets = catalog.getOrDefault(key, List.of());
+            if (targets.isEmpty()) {
+                if (failedLevels.contains(candidate.level())) {
+                    items.add(rowItem(candidate.row(), candidate.level(),
+                            SourceMetricMigrationStatus.SKIP_LOOKUP_FAILED,
+                            "fdm-products lookup failed for level=" + candidate.level()
+                                    + "; target not resolved for uid=" + candidate.uid()));
+                } else {
+                    items.add(rowItem(candidate.row(), candidate.level(),
+                            SourceMetricMigrationStatus.SKIP_ENTITY_NOT_FOUND,
+                            "fdm-products entity not found: level=" + candidate.level()
+                                    + ", uid=" + candidate.uid()));
+                }
+            } else if (targets.size() > 1) {
+                items.add(rowItem(candidate.row(), candidate.level(),
+                        SourceMetricMigrationStatus.SKIP_CONFLICT,
+                        "multiple fdm-products entities for level=" + candidate.level()
+                                + ", uid=" + candidate.uid() + ": " + describeTargets(targets)));
+            } else {
+                candidatesByTarget.computeIfAbsent(key, ignored -> new ArrayList<>()).add(candidate);
+            }
+        }
+
+        List<PlannedAction> actions = planActions(candidatesByTarget, catalog, currentByKey, items);
+
+        ReportFiles files = resolveReportFiles(errors);
+        boolean snapshotCreated = false;
+        if (files != null) {
+            snapshotCreated = writeSnapshot(snapshot, files.snapshotPath(), errors);
+        }
+
+        String reconciliationError = null;
+        if (dryRun) {
+            for (PlannedAction action : actions) {
+                items.add(dryRunItem(action));
+            }
+        } else if (!snapshotCreated) {
+            for (PlannedAction action : actions) {
+                if (action.status() == SourceMetricMigrationStatus.UNCHANGED) {
+                    items.add(actionItem(action, SourceMetricMigrationStatus.UNCHANGED,
+                            SourceMetricMigrationOutcome.SUCCESS, false, true, null));
+                } else {
+                    items.add(actionItem(action, SourceMetricMigrationStatus.SKIP_SNAPSHOT_FAILED,
+                            SourceMetricMigrationOutcome.SKIPPED, false, null,
+                            "snapshot was not created; write skipped"));
+                }
+            }
+        } else {
+            List<AppliedWrite> appliedWrites = applyActions(actions, items, errors);
+            if (!appliedWrites.isEmpty()) {
+                reconciliationError = reconcile(appliedWrites, errors);
+            }
+        }
+
+        return finalizeReport(dryRun, startedAt, rows.size(), items, errors, true,
+                snapshotCreated, files, reconciliationError);
+    }
+
+    private List<SourceMetricRow> readSparxRows(List<SourceMetricMigrationError> errors) {
+        try {
+            List<SourceMetricRow> rows = sparxSourceMetricRepository.findAll();
+            log.info("Sparx source-metric rows read: total={}", rows.size());
+            return rows;
+        } catch (Exception e) {
+            log.error("Source metric migration: failed to read data from Sparx EA", e);
+            addError(errors, STAGE_SPARX_READ, null, null, null,
+                    "Failed to read data from Sparx EA: " + e.getMessage(), e);
+            return List.of();
+        }
+    }
+
+    private void logSparxRows(List<SourceMetricRow> rows) {
+        Map<String, Long> byLevel = rows.stream()
+                .collect(Collectors.groupingBy(SourceMetricEntityTypeResolver::resolve,
+                        LinkedHashMap::new, Collectors.counting()));
+        log.info("Sparx source-metric rows received: total={}, byLevel={}", rows.size(), byLevel);
+        for (SourceMetricRow row : rows) {
+            log.info("Sparx source-metric row: objectId={}, eaGuid={}, name={}, uid={}, level={}, "
+                            + "stereotype={}, objectType={}, url={}",
+                    row.getObjectId(), row.getEaGuid(), row.getName(), row.getUid(),
+                    SourceMetricEntityTypeResolver.resolve(row), row.getStereotype(),
+                    row.getObjectType(), row.getApiMetricTemplate());
+        }
+    }
+
+    private List<PlannedAction> planActions(Map<TargetKey, List<Candidate>> candidatesByTarget,
+                                            Map<TargetKey, List<TargetRef>> catalog,
+                                            Map<TargetKey, CurrentValue> currentByKey,
+                                            List<SourceMetricMigrationItem> items) {
+        List<PlannedAction> actions = new ArrayList<>();
+
+        for (Map.Entry<TargetKey, List<Candidate>> entry : candidatesByTarget.entrySet()) {
+            TargetKey key = entry.getKey();
+            List<Candidate> group = entry.getValue();
+            TargetRef target = catalog.get(key).get(0);
+
+            Set<String> urls = group.stream()
+                    .map(candidate -> candidate.row().getApiMetricTemplate().trim())
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+
+            if (urls.size() > 1) {
+                String reason = "multiple EA objects for one fdm-products entity with different URLs: " + urls;
+                for (Candidate candidate : group) {
+                    items.add(rowItem(candidate.row(), key.level(),
+                            SourceMetricMigrationStatus.SKIP_CONFLICT, reason));
+                }
+                continue;
+            }
+
+            Candidate primary = group.get(0);
+            String newValue = primary.row().getApiMetricTemplate().trim();
+            CurrentValue currentValue = currentByKey.get(key);
+            String oldValue = currentValue != null ? currentValue.sourceMetric() : null;
+
+            SourceMetricMigrationStatus status;
+            if (trimToNull(oldValue) == null) {
+                status = SourceMetricMigrationStatus.CREATE;
+            } else if (oldValue.trim().equals(newValue)) {
+                status = SourceMetricMigrationStatus.UNCHANGED;
+            } else {
+                status = SourceMetricMigrationStatus.OVERWRITE;
+            }
+
+            actions.add(new PlannedAction(primary, target, status, oldValue, newValue));
+
+            for (int i = 1; i < group.size(); i++) {
+                items.add(rowItem(group.get(i).row(), key.level(),
+                        SourceMetricMigrationStatus.SKIP_DUPLICATE,
+                        "duplicate EA object for the same target, primary object_id="
+                                + primary.row().getObjectId()));
+            }
+        }
+        return actions;
+    }
+
+    private List<AppliedWrite> applyActions(List<PlannedAction> actions,
+                                            List<SourceMetricMigrationItem> items,
+                                            List<SourceMetricMigrationError> errors) {
+        List<AppliedWrite> appliedWrites = new ArrayList<>();
+
+        for (PlannedAction action : actions) {
+            if (action.status() == SourceMetricMigrationStatus.UNCHANGED) {
+                items.add(actionItem(action, SourceMetricMigrationStatus.UNCHANGED,
+                        SourceMetricMigrationOutcome.SUCCESS, false, true, null));
+                continue;
+            }
+            try {
+                sourceMetricClient.updateSourceMetric(action.target().entityType(), action.target().id(),
+                        action.newValue());
+                SourceMetricMigrationItem migrationItem = actionItem(action, action.status(),
+                        SourceMetricMigrationOutcome.SUCCESS, true, null, null);
+                items.add(migrationItem);
+                appliedWrites.add(new AppliedWrite(action, migrationItem));
+                log.info("Source metric migrated: level={}, uid={}, targetId={}, url={}",
+                        action.target().entityType(), action.candidate().uid(),
+                        action.target().id(), action.newValue());
+            } catch (Exception e) {
+                log.warn("Source metric migration: write failed for entityType={} id={} uid={}",
+                        action.target().entityType(), action.target().id(), action.candidate().uid(), e);
+                addError(errors, STAGE_WRITE, action.target().entityType(), action.candidate().uid(),
+                        action.target().id(), "Failed to update source_metric: " + e.getMessage(), e);
+                items.add(actionItem(action, SourceMetricMigrationStatus.WRITE_FAILED,
+                        SourceMetricMigrationOutcome.FAILED, false, null,
+                        "write failed: " + e.getMessage()));
+            }
+        }
+        return appliedWrites;
+    }
+
+    private String reconcile(List<AppliedWrite> appliedWrites, List<SourceMetricMigrationError> errors) {
+        try {
+            SourceMetricDto after = sourceMetricClient.fetchAll();
+            Map<TargetKey, CurrentValue> afterByKey = indexCurrent(after);
+            int verifiedCount = 0;
+            int mismatchCount = 0;
+
+            for (AppliedWrite applied : appliedWrites) {
+                TargetKey key = key(applied.action().candidate().level(), applied.action().candidate().uid());
+                CurrentValue currentValue = afterByKey.get(key);
+                String actual = currentValue != null ? trimToNull(currentValue.sourceMetric()) : null;
+                boolean verified = Objects.equals(applied.action().newValue(), actual);
+                applied.item().setVerified(verified);
+                if (verified) {
+                    applied.item().setOutcome(SourceMetricMigrationOutcome.SUCCESS.name());
+                    applied.item().setSuccess(true);
+                    verifiedCount++;
+                } else {
+                    mismatchCount++;
+                    applied.item().setOutcome(SourceMetricMigrationOutcome.FAILED.name());
+                    applied.item().setSuccess(false);
+                    applied.item().setReason("verification failed: expected=" + applied.action().newValue()
+                            + ", actual=" + actual);
+                    log.warn("Source metric migration: verification failed for level={} uid={} targetId={}",
+                            applied.action().candidate().level(), applied.action().candidate().uid(),
+                            applied.action().target().id());
+                }
+            }
+            log.info("Source metric reconciliation completed: verified={}, mismatch={}",
+                    verifiedCount, mismatchCount);
+            return null;
+        } catch (Exception e) {
+            log.warn("Source metric migration: reconciliation failed", e);
+            addError(errors, STAGE_RECONCILE, null, null, null,
+                    "Failed to reconcile source_metric after write: " + e.getMessage(), e);
+            for (AppliedWrite applied : appliedWrites) {
+                applied.item().setVerified(false);
+                applied.item().setOutcome(SourceMetricMigrationOutcome.UNVERIFIED.name());
+                applied.item().setSuccess(false);
+                applied.item().setReason("reconciliation failed: " + e.getMessage());
+            }
+            return e.getMessage();
+        }
+    }
+
+    private Map<TargetKey, List<TargetRef>> buildCatalog(Set<String> productUids,
+                                                         Set<String> containerUids,
+                                                         Set<String> interfaceUids,
+                                                         List<SourceMetricMigrationError> errors,
+                                                         Set<String> failedLevels) {
+        Map<TargetKey, List<TargetRef>> catalog = new LinkedHashMap<>();
+
+        if (!productUids.isEmpty()) {
+            try {
+                for (ProductAliasSummary product : productServiceClient.getByAliases(List.copyOf(productUids))) {
+                    if (product.getId() != null && product.getAlias() != null) {
+                        addTarget(catalog, key(ENTITY_PRODUCT, product.getAlias()),
+                                new TargetRef(ENTITY_PRODUCT, product.getId().longValue(), product.getAlias()));
+                    }
+                }
+            } catch (Exception e) {
+                failedLevels.add(ENTITY_PRODUCT);
+                log.warn("Source metric migration: product lookup failed", e);
+                addError(errors, STAGE_PRODUCT_LOOKUP, ENTITY_PRODUCT, null, null,
+                        "Failed to fetch products from fdm-products: " + e.getMessage(), e);
+            }
+        }
+
+        if (!containerUids.isEmpty()) {
+            try {
+                for (ContainerByCodeSummary container : productServiceClient.getContainersByCodes(
+                        List.copyOf(containerUids))) {
+                    if (container.getId() != null && container.getCode() != null) {
+                        addTarget(catalog, key(ENTITY_CONTAINER, container.getCode()),
+                                new TargetRef(ENTITY_CONTAINER, container.getId().longValue(),
+                                        container.getCode()));
+                    }
+                }
+            } catch (Exception e) {
+                failedLevels.add(ENTITY_CONTAINER);
+                log.warn("Source metric migration: container lookup failed", e);
+                addError(errors, STAGE_CONTAINER_LOOKUP, ENTITY_CONTAINER, null, null,
+                        "Failed to fetch containers from fdm-products: " + e.getMessage(), e);
+            }
+        }
+
+        if (!interfaceUids.isEmpty()) {
+            List<ProductSummary> products;
+            try {
+                products = productServiceClient.listProducts();
+            } catch (Exception e) {
+                failedLevels.add(ENTITY_INTERFACE);
+                log.warn("Source metric migration: product list lookup for interfaces failed", e);
+                addError(errors, STAGE_INTERFACE_LOOKUP, ENTITY_INTERFACE, null, null,
+                        "Failed to fetch product list for interface lookup: " + e.getMessage(), e);
+                products = List.of();
+            }
+
+            for (ProductSummary product : products) {
+                if (trimToNull(product.getAlias()) == null) {
+                    continue;
+                }
+                try {
+                    for (ProductInterfaceSummary productInterface
+                            : productServiceClient.listInterfacesByProduct(product.getAlias())) {
+                        if (productInterface.getId() == null || trimToNull(productInterface.getCode()) == null) {
+                            continue;
+                        }
+                        if (interfaceUids.contains(normalize(productInterface.getCode()))) {
+                            addTarget(catalog, key(ENTITY_INTERFACE, productInterface.getCode()),
+                                    new TargetRef(ENTITY_INTERFACE, productInterface.getId().longValue(),
+                                            productInterface.getCode()));
+                        }
+                    }
+                } catch (Exception e) {
+                    failedLevels.add(ENTITY_INTERFACE);
+                    log.warn("Source metric migration: interface lookup failed for product={}",
+                            product.getAlias(), e);
+                    addError(errors, STAGE_INTERFACE_LOOKUP, ENTITY_INTERFACE, product.getAlias(), null,
+                            "Failed to fetch interfaces for product=" + product.getAlias()
+                                    + ": " + e.getMessage(), e);
+                }
+            }
+        }
+
+        log.info("fdm-products catalog built: products={}, containers={}, interfaces={}, failedLevels={}",
+                countCatalog(catalog, ENTITY_PRODUCT),
+                countCatalog(catalog, ENTITY_CONTAINER),
+                countCatalog(catalog, ENTITY_INTERFACE),
+                failedLevels);
+        return catalog;
+    }
+
+    private void addTarget(Map<TargetKey, List<TargetRef>> catalog, TargetKey key, TargetRef target) {
+        List<TargetRef> targets = catalog.computeIfAbsent(key, ignored -> new ArrayList<>());
+        boolean alreadyPresent = targets.stream().anyMatch(existing -> existing.id().equals(target.id()));
+        if (!alreadyPresent) {
+            targets.add(target);
+        }
+    }
+
+    private Map<TargetKey, CurrentValue> indexCurrent(SourceMetricDto sourceMetric) {
+        Map<TargetKey, CurrentValue> result = new LinkedHashMap<>();
+        for (ProductMetricDto product : nullSafe(sourceMetric.getProducts())) {
+            if (product.getId() != null && product.getAlias() != null && product.getSourceMetric() != null) {
+                result.put(key(ENTITY_PRODUCT, product.getAlias()),
+                        new CurrentValue(product.getId(), product.getAlias(), product.getSourceMetric()));
+            }
+        }
+        for (ContainerMetricDto container : nullSafe(sourceMetric.getContainers())) {
+            if (container.getId() != null && container.getCode() != null && container.getSourceMetric() != null) {
+                result.put(key(ENTITY_CONTAINER, container.getCode()),
+                        new CurrentValue(container.getId(), container.getCode(), container.getSourceMetric()));
+            }
+        }
+        for (InterfaceMetricDto anInterface : nullSafe(sourceMetric.getInterfaces())) {
+            if (anInterface.getId() != null && anInterface.getCode() != null
+                    && anInterface.getSourceMetric() != null) {
+                result.put(key(ENTITY_INTERFACE, anInterface.getCode()),
+                        new CurrentValue(anInterface.getId(), anInterface.getCode(), anInterface.getSourceMetric()));
+            }
+        }
+        return result;
+    }
+
+    private SourceMetricSnapshot buildSnapshot(SourceMetricDto sourceMetric, String takenAt) {
+        List<SourceMetricSnapshotEntry> values = new ArrayList<>();
+        for (ProductMetricDto product : nullSafe(sourceMetric.getProducts())) {
+            if (product.getId() != null && product.getSourceMetric() != null) {
+                values.add(new SourceMetricSnapshotEntry(ENTITY_PRODUCT, product.getId(),
+                        product.getAlias(), product.getSourceMetric()));
+            }
+        }
+        for (ContainerMetricDto container : nullSafe(sourceMetric.getContainers())) {
+            if (container.getId() != null && container.getSourceMetric() != null) {
+                values.add(new SourceMetricSnapshotEntry(ENTITY_CONTAINER, container.getId(),
+                        container.getCode(), container.getSourceMetric()));
+            }
+        }
+        for (InterfaceMetricDto anInterface : nullSafe(sourceMetric.getInterfaces())) {
+            if (anInterface.getId() != null && anInterface.getSourceMetric() != null) {
+                values.add(new SourceMetricSnapshotEntry(ENTITY_INTERFACE, anInterface.getId(),
+                        anInterface.getCode(), anInterface.getSourceMetric()));
+            }
+        }
+        return SourceMetricSnapshot.builder().takenAt(takenAt).values(values).build();
+    }
+
+    private SourceMetricMigrationReport finalizeReport(boolean dryRun,
+                                                       String startedAt,
+                                                       int totalEaObjects,
+                                                       List<SourceMetricMigrationItem> items,
+                                                       List<SourceMetricMigrationError> errors,
+                                                       boolean currentStateAvailable,
+                                                       boolean snapshotCreated,
+                                                       ReportFiles files,
+                                                       String reconciliationError) {
+        items.sort(Comparator.comparing(SourceMetricMigrationItem::getEaObjectId,
+                Comparator.nullsLast(Long::compareTo)));
+
+        if (files != null) {
+            writeCsv(items, files.csvPath(), errors);
+        }
+
+        SourceMetricMigrationReport report = SourceMetricMigrationReport.builder()
+                .dryRun(dryRun)
+                .successful(isSuccessful(errors, items))
+                .currentStateAvailable(currentStateAvailable)
+                .startedAt(startedAt)
+                .completedAt(Instant.now().toString())
+                .summary(buildSummary(totalEaObjects, items, errors))
+                .items(items)
+                .errors(errors)
+                .snapshotPath(snapshotCreated && files != null ? files.snapshotPath().toString() : null)
+                .reportPath(files != null ? files.reportPath().toString() : null)
+                .csvPath(files != null ? files.csvPath().toString() : null)
+                .reconciliationError(reconciliationError)
+                .build();
+
+        if (files != null) {
+            writeReport(report, files.reportPath(), errors);
+        }
+
+        report.setSummary(buildSummary(totalEaObjects, items, errors));
+        report.setSuccessful(isSuccessful(errors, items));
+
+        log.info("Source metric migration finished: dryRun={}, successful={}, summary={}, errors={}",
+                dryRun, report.isSuccessful(), report.getSummary(), errors.size());
+        return report;
+    }
+
+    private SourceMetricMigrationItem rowItem(SourceMetricRow row, String level,
+                                              SourceMetricMigrationStatus status, String reason) {
+        return SourceMetricMigrationItem.builder()
+                .eaObjectId(row.getObjectId())
+                .eaGuid(row.getEaGuid())
+                .eaName(row.getName())
+                .level(level)
+                .uid(row.getUid())
+                .url(row.getApiMetricTemplate())
+                .status(status.name())
+                .outcome(SourceMetricMigrationOutcome.SKIPPED.name())
+                .success(false)
+                .applied(false)
+                .reason(reason)
+                .build();
+    }
+
+    private SourceMetricMigrationItem dryRunItem(PlannedAction action) {
+        if (action.status() == SourceMetricMigrationStatus.UNCHANGED) {
+            return actionItem(action, SourceMetricMigrationStatus.UNCHANGED,
+                    SourceMetricMigrationOutcome.SUCCESS, false, true, null);
+        }
+        return actionItem(action, action.status(), SourceMetricMigrationOutcome.PLANNED,
+                false, null, null);
+    }
+
+    private SourceMetricMigrationItem actionItem(PlannedAction action,
+                                                 SourceMetricMigrationStatus status,
+                                                 SourceMetricMigrationOutcome outcome,
+                                                 boolean applied,
+                                                 Boolean verified,
+                                                 String reason) {
+        return SourceMetricMigrationItem.builder()
+                .eaObjectId(action.candidate().row().getObjectId())
+                .eaGuid(action.candidate().row().getEaGuid())
+                .eaName(action.candidate().row().getName())
+                .level(action.candidate().level())
+                .uid(action.candidate().uid())
+                .url(action.newValue())
+                .targetId(action.target().id())
+                .oldValue(action.oldValue())
+                .newValue(action.newValue())
+                .status(status.name())
+                .outcome(outcome.name())
+                .success(outcome == SourceMetricMigrationOutcome.SUCCESS)
+                .applied(applied)
+                .verified(verified)
+                .reason(reason)
+                .build();
+    }
+
+    private boolean isValidGrafanaUrl(String url) {
+        String value = trimToNull(url);
+        if (value == null) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(value);
+            if (!uri.isAbsolute()) {
+                return false;
+            }
+            String scheme = uri.getScheme();
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                return false;
+            }
+            return GRAFANA_DASHBOARD_PATTERN.matcher(value).find();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private ReportFiles resolveReportFiles(List<SourceMetricMigrationError> errors) {
+        if (trimToNull(reportDir) == null) {
+            addError(errors, STAGE_REPORT_DIR, null, null, null,
+                    "staging.migration.source-metric.report-dir is empty", null);
+            return null;
+        }
+        Path dir;
+        try {
+            dir = Path.of(reportDir);
+            Files.createDirectories(dir);
+        } catch (Exception e) {
+            log.error("Source metric migration: failed to prepare report directory {}", reportDir, e);
+            addError(errors, STAGE_REPORT_DIR, null, null, null,
+                    "Failed to prepare report directory: " + e.getMessage(), e);
+            return null;
+        }
+
+        String runId = LocalDateTime.now().format(RUN_ID_FORMAT) + "-"
+                + UUID.randomUUID().toString().substring(0, 8);
+        return new ReportFiles(
+                dir.resolve("snapshot-" + runId + ".json"),
+                dir.resolve("report-" + runId + ".json"),
+                dir.resolve("report-" + runId + ".csv"));
+    }
+
+    private boolean writeSnapshot(SourceMetricSnapshot snapshot, Path path,
+                                  List<SourceMetricMigrationError> errors) {
+        try {
+            objectMapper.writerWithDefaultPrettyPrinter().writeValue(path.toFile(), snapshot);
+            log.info("Source metric snapshot written: path={}, values={}", path,
+                    snapshot.getValues() != null ? snapshot.getValues().size() : 0);
+            return true;
+        } catch (Exception e) {
+            log.error("Source metric migration: failed to write snapshot {}", path, e);
+            addError(errors, STAGE_SNAPSHOT_WRITE, null, null, null,
+                    "Failed to write source metric snapshot: " + path + " — " + e.getMessage(), e);
+            return false;
+        }
+    }
+
+    private void writeReport(SourceMetricMigrationReport report, Path path,
+                             List<SourceMetricMigrationError> errors) {
+        try {
+            objectMapper.writerWithDefaultPrettyPrinter().writeValue(path.toFile(), report);
+            log.info("Source metric migration report written: path={}", path);
+        } catch (Exception e) {
+            log.error("Source metric migration: failed to write report {}", path, e);
+            addError(errors, STAGE_REPORT_WRITE, null, null, null,
+                    "Failed to write migration report: " + path + " — " + e.getMessage(), e);
+        }
+    }
+
+    private void writeCsv(List<SourceMetricMigrationItem> items, Path path,
+                          List<SourceMetricMigrationError> errors) {
+        String[] header = {"eaObjectId", "eaGuid", "eaName", "level", "uid", "url", "targetId",
+                "oldValue", "newValue", "status", "outcome", "success", "applied", "verified", "reason"};
+        try (BufferedWriter writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
+            writer.write(String.join(",", header));
+            writer.newLine();
+            for (SourceMetricMigrationItem item : items) {
+                writer.write(String.join(",",
+                        csv(item.getEaObjectId()),
+                        csv(item.getEaGuid()),
+                        csv(item.getEaName()),
+                        csv(item.getLevel()),
+                        csv(item.getUid()),
+                        csv(item.getUrl()),
+                        csv(item.getTargetId()),
+                        csv(item.getOldValue()),
+                        csv(item.getNewValue()),
+                        csv(item.getStatus()),
+                        csv(item.getOutcome()),
+                        csv(item.isSuccess()),
+                        csv(item.isApplied()),
+                        csv(item.getVerified()),
+                        csv(item.getReason())));
+                writer.newLine();
+            }
+            log.info("Source metric migration CSV written: path={}, rows={}", path, items.size());
+        } catch (Exception e) {
+            log.error("Source metric migration: failed to write CSV {}", path, e);
+            addError(errors, STAGE_REPORT_WRITE, null, null, null,
+                    "Failed to write migration CSV: " + path + " — " + e.getMessage(), e);
+        }
+    }
+
+    private Map<String, Integer> buildSummary(int totalEaObjects,
+                                              List<SourceMetricMigrationItem> items,
+                                              List<SourceMetricMigrationError> errors) {
+        Map<String, Integer> summary = new LinkedHashMap<>();
+        summary.put("totalEaObjects", totalEaObjects);
+        summary.put("create", countStatus(items, SourceMetricMigrationStatus.CREATE));
+        summary.put("overwrite", countStatus(items, SourceMetricMigrationStatus.OVERWRITE));
+        summary.put("unchanged", countStatus(items, SourceMetricMigrationStatus.UNCHANGED));
+        summary.put("skipUnsupportedLevel", countStatus(items, SourceMetricMigrationStatus.SKIP_UNSUPPORTED_LEVEL));
+        summary.put("skipEntityNotFound", countStatus(items, SourceMetricMigrationStatus.SKIP_ENTITY_NOT_FOUND));
+        summary.put("skipInvalidUrl", countStatus(items, SourceMetricMigrationStatus.SKIP_INVALID_URL));
+        summary.put("skipConflict", countStatus(items, SourceMetricMigrationStatus.SKIP_CONFLICT));
+        summary.put("skipDuplicate", countStatus(items, SourceMetricMigrationStatus.SKIP_DUPLICATE));
+        summary.put("skipLookupFailed", countStatus(items, SourceMetricMigrationStatus.SKIP_LOOKUP_FAILED));
+        summary.put("skipCurrentStateUnavailable",
+                countStatus(items, SourceMetricMigrationStatus.SKIP_CURRENT_STATE_UNAVAILABLE));
+        summary.put("skipSnapshotFailed", countStatus(items, SourceMetricMigrationStatus.SKIP_SNAPSHOT_FAILED));
+        summary.put("writeFailed", countStatus(items, SourceMetricMigrationStatus.WRITE_FAILED));
+        summary.put("success", countOutcome(items, SourceMetricMigrationOutcome.SUCCESS));
+        summary.put("failed", countOutcome(items, SourceMetricMigrationOutcome.FAILED));
+        summary.put("skipped", countOutcome(items, SourceMetricMigrationOutcome.SKIPPED));
+        summary.put("planned", countOutcome(items, SourceMetricMigrationOutcome.PLANNED));
+        summary.put("unverified", countOutcome(items, SourceMetricMigrationOutcome.UNVERIFIED));
+        summary.put("applied", (int) items.stream().filter(SourceMetricMigrationItem::isApplied).count());
+        summary.put("verifyMismatch", (int) items.stream()
+                .filter(item -> Boolean.FALSE.equals(item.getVerified())).count());
+        summary.put("errors", errors.size());
+        return summary;
+    }
+
+    private int countStatus(List<SourceMetricMigrationItem> items, SourceMetricMigrationStatus status) {
+        return (int) items.stream().filter(item -> status.name().equals(item.getStatus())).count();
+    }
+
+    private int countOutcome(List<SourceMetricMigrationItem> items, SourceMetricMigrationOutcome outcome) {
+        return (int) items.stream().filter(item -> outcome.name().equals(item.getOutcome())).count();
+    }
+
+    private int countCatalog(Map<TargetKey, List<TargetRef>> catalog, String level) {
+        return (int) catalog.keySet().stream().filter(key -> level.equals(key.level())).count();
+    }
+
+    private boolean isSuccessful(List<SourceMetricMigrationError> errors,
+                                 List<SourceMetricMigrationItem> items) {
+        return errors.isEmpty() && items.stream().noneMatch(item ->
+                SourceMetricMigrationOutcome.FAILED.name().equals(item.getOutcome())
+                        || SourceMetricMigrationOutcome.UNVERIFIED.name().equals(item.getOutcome()));
+    }
+
+    private void addError(List<SourceMetricMigrationError> errors,
+                          String stage,
+                          String level,
+                          String uid,
+                          Long targetId,
+                          String message,
+                          Exception exception) {
+        errors.add(SourceMetricMigrationError.builder()
+                .stage(stage)
+                .level(level)
+                .uid(uid)
+                .targetId(targetId)
+                .message(message)
+                .exception(exception != null ? exception.getClass().getName() : null)
+                .build());
+    }
+
+    private String csv(Object value) {
+        if (value == null) {
+            return "";
+        }
+        String escaped = value.toString().replace("\"", "\"\"");
+        return "\"" + escaped + "\"";
+    }
+
+    private String describeTargets(Collection<TargetRef> targets) {
+        return targets.stream()
+                .map(target -> target.id() + "(" + target.uid() + ")")
+                .collect(Collectors.joining(", "));
+    }
+
+    private static TargetKey key(String level, String uid) {
+        return new TargetKey(level, normalize(uid));
+    }
+
+    private static String normalize(String value) {
+        return value == null ? "" : value.trim().toLowerCase();
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static <T> List<T> nullSafe(List<T> list) {
+        return list != null ? list : List.of();
+    }
+
+    private record TargetKey(String level, String uid) {
+    }
+
+    private record TargetRef(String entityType, Long id, String uid) {
+    }
+
+    private record CurrentValue(Long id, String uid, String sourceMetric) {
+    }
+
+    private record Candidate(SourceMetricRow row, String level, String uid) {
+    }
+
+    private record PlannedAction(Candidate candidate, TargetRef target,
+                                 SourceMetricMigrationStatus status, String oldValue, String newValue) {
+    }
+
+    private record AppliedWrite(PlannedAction action, SourceMetricMigrationItem item) {
+    }
+
+    private record ReportFiles(Path snapshotPath, Path reportPath, Path csvPath) {
+    }
+}

@@ -45,9 +45,19 @@ public class PipelineResumeScheduler {
                 LocalDateTime.now(), PageRequest.of(0, CANDIDATE_BATCH_SIZE));
 
         for (PipelineRun run : candidates) {
-            Optional<Configuration> config = configurationRepository.findById(run.getConfigurationId());
+            Long configurationId = run.getConfigurationId();
+            Optional<Configuration> config = configurationId == null
+                    ? Optional.empty()
+                    : configurationRepository.findById(configurationId);
             if (config.isEmpty()) {
-                log.warn("Run {} references missing configurationId={}, cannot resume", run.getId(), run.getConfigurationId());
+                if (run.getArtifactUid() == null) {
+                    log.warn("Scan run {} has no resolvable configurationId={} — cannot resume",
+                            run.getId(), configurationId);
+                    continue;
+                }
+                log.warn("Artifact run {} has no resolvable configurationId={} — resuming without config code",
+                        run.getId(), configurationId);
+                pipelineExecutionService.submitArtifactChain(run.getId(), run.getArtifactType(), null);
                 continue;
             }
             if (run.getArtifactUid() == null) {

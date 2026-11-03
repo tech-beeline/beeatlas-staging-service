@@ -5,8 +5,10 @@
 package ru.beeline.staging.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 import ru.beeline.staging.domain.RawDataRef;
 
 import java.util.Optional;
@@ -14,6 +16,16 @@ import java.util.Optional;
 public interface RawDataRefRepository extends JpaRepository<RawDataRef, Long> {
 
     Optional<RawDataRef> findTopByArtifactUidOrderByLoadedAtDesc(String artifactUid);
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE staging.raw_data_refs
+               SET canonical_snapshot_json = NULL,
+                   updated_at = now()
+             WHERE id = :id
+            """, nativeQuery = true)
+    int clearCanonicalSnapshotJson(@Param("id") Long id);
 
     @Query(value = """
             INSERT INTO staging.raw_data_refs

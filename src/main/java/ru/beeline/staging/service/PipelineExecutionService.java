@@ -7,6 +7,7 @@ package ru.beeline.staging.service;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PostConstruct;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -49,6 +50,7 @@ public class PipelineExecutionService {
     private final SourceArtefactService       sourceArtefactService;
     private final MeterRegistry               meterRegistry;
     private final PipelineExecutors            pipelineExecutors;
+    private final ObjectMapper                objectMapper;
 
     private static final int BLOCKED_SAMPLE_SIZE = 20;
     private static final Set<String> PAUSED_STATUSES = Set.of("awaiting_review", "reviewing");
@@ -238,8 +240,19 @@ public class PipelineExecutionService {
             PipelineRunService.ChildOutcome child = outcomes.get(i);
             sourceArtefactService.recordSeen(config, item.uid(), scan.getId(), child.run().getId(), artifactNameOf(item));
             if (child.ownedByThisScan()) {
+                persistArtifactMetadata(child.run().getId(), item);
                 submitArtifactChain(child.run().getId(), config.getArtifactType(), config.getCode());
             }
+        }
+    }
+
+    private void persistArtifactMetadata(Long runId, ArtifactPreAdapter.FoundArtifact item) {
+        if (item.metadata() == null || item.metadata().isEmpty()) return;
+        try {
+            pipelineRunService.setPayload(runId, objectMapper.writeValueAsString(item.metadata()));
+        } catch (Exception e) {
+            log.warn("Failed to persist pre-adapter metadata into payload for runId={} uid={}",
+                    runId, item.uid(), e);
         }
     }
 

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import ru.beeline.staging.client.DocumentServiceClient;
+import ru.beeline.staging.client.SourceMetricClient;
 import ru.beeline.staging.domain.Configuration;
 import ru.beeline.staging.domain.DataType;
 import ru.beeline.staging.domain.PipelineRun;
@@ -50,7 +51,8 @@ class PipelineRunAuthorTest {
         DocumentServiceClient documentServiceClient = mock(DocumentServiceClient.class);
         PipelineExecutionService pipelineExecutionService = mock(PipelineExecutionService.class);
         importService = new PipelineRunImportService(pipelineRunRepository, dataTypeRepository,
-                sourceSystemRepository, configurationRepository, documentServiceClient, pipelineExecutionService);
+                sourceSystemRepository, configurationRepository, documentServiceClient, pipelineExecutionService,
+                mock(SourceMetricClient.class));
 
         when(configurationRepository.findByArtifactTypeAndIsActiveTrue(anyString()))
                 .thenReturn(List.of(manualConfiguration()));

@@ -71,7 +71,7 @@ class StructurizrArchitecturePauseChainTest {
         Executor recording = queued::add;
         service = new PipelineExecutionService(pipelineRunService, runRepository, stageLogRepository,
                 mock(PreAdapterStage.class), List.of(manualStage, publisher), mock(SourceArtefactService.class),
-                new SimpleMeterRegistry(), new PipelineExecutors(recording, recording, Map.of()));
+                new SimpleMeterRegistry(), new PipelineExecutors(recording, recording, Map.of()), new ObjectMapper());
         service.init();
 
         run = new PipelineRun();

@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 import ru.beeline.staging.client.DocumentServiceClient;
+import ru.beeline.staging.client.SourceMetricClient;
 import ru.beeline.staging.domain.Configuration;
 import ru.beeline.staging.domain.DataType;
 import ru.beeline.staging.domain.PipelineRun;
@@ -13,8 +15,11 @@ import ru.beeline.staging.dto.pipelinerun.CreatePipelineRunRequest;
 import ru.beeline.staging.dto.pipelinerun.CreatePipelineRunResponse;
 import ru.beeline.staging.exception.ActivePipelineRunException;
 import ru.beeline.staging.exception.DocumentNotFoundException;
+import ru.beeline.staging.exception.ManualRunLimitExceededException;
 import ru.beeline.staging.exception.PipelineRunBadRequestException;
 import ru.beeline.staging.exception.PipelineRunNotFoundException;
+import ru.beeline.staging.product.dto.ProductMetricDto;
+import ru.beeline.staging.product.dto.SourceMetricDto;
 import ru.beeline.staging.repository.ConfigurationRepository;
 import ru.beeline.staging.repository.DataTypeRepository;
 import ru.beeline.staging.repository.PipelineRunRepository;
@@ -48,6 +53,7 @@ class PipelineRunImportServiceTest {
     private ConfigurationRepository configurationRepository;
     private DocumentServiceClient documentServiceClient;
     private PipelineExecutionService pipelineExecutionService;
+    private SourceMetricClient sourceMetricClient;
     private PipelineRunImportService service;
 
     @BeforeEach
@@ -58,8 +64,10 @@ class PipelineRunImportServiceTest {
         configurationRepository = mock(ConfigurationRepository.class);
         documentServiceClient = mock(DocumentServiceClient.class);
         pipelineExecutionService = mock(PipelineExecutionService.class);
+        sourceMetricClient = mock(SourceMetricClient.class);
         service = new PipelineRunImportService(pipelineRunRepository, dataTypeRepository, sourceSystemRepository,
-                configurationRepository, documentServiceClient, pipelineExecutionService);
+                configurationRepository, documentServiceClient, pipelineExecutionService, sourceMetricClient);
+        ReflectionTestUtils.setField(service, "maxActiveManualRunsPerUser", 3);
 
         when(configurationRepository.findByArtifactTypeAndIsActiveTrue(anyString()))
                 .thenReturn(List.of(manualConfiguration()));
@@ -305,6 +313,99 @@ class PipelineRunImportServiceTest {
 
         assertThatThrownBy(() -> service.createImportRun(structurizrRequest("{\"docId\": 42}"), null))
                 .isInstanceOf(ActivePipelineRunException.class);
+    }
+
+    @Test
+    @DisplayName("metric-queries: ссылка разрешается из fdm-products и запускается цепочка без скана")
+    void startsMetricQueriesRunWithResolvedSource() {
+        when(sourceMetricClient.fetchAll()).thenReturn(metricSource("beeatlas", "https://grafana/d/abc/x"));
+
+        CreatePipelineRunResponse response = service.createImportRun(metricRequest("product"), 42);
+
+        assertThat(response.runId()).isEqualTo(77L);
+        assertThat(response.artifactType()).isEqualTo(PipelineRunImportService.METRIC_QUERIES_TYPE);
+        verify(pipelineExecutionService).submitArtifactChain(77L,
+                PipelineRunImportService.METRIC_QUERIES_TYPE, PipelineRunImportService.METRIC_QUERIES_TYPE);
+        assertThat(savedRun().getPayload())
+                .contains("\"entity_type\":\"product\"")
+                .contains("\"name\":\"beeatlas\"")
+                .contains("\"apiMetricTemplateUrl\":\"https://grafana/d/abc/x\"");
+    }
+
+    @Test
+    @DisplayName("metric-queries: без entityType — 400")
+    void rejectsMetricQueriesWithoutEntityType() {
+        assertThatThrownBy(() -> service.createImportRun(metricRequest(null), 42))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessageContaining("payload.entityType");
+    }
+
+    @Test
+    @DisplayName("metric-queries: сущность не найдена в fdm-products — 404")
+    void rejectsMetricQueriesWhenSourceNotFound() {
+        when(sourceMetricClient.fetchAll()).thenReturn(metricSource("other", "https://grafana/d/abc/x"));
+
+        assertThatThrownBy(() -> service.createImportRun(metricRequest("product"), 42))
+                .isInstanceOf(PipelineRunNotFoundException.class)
+                .hasMessageContaining("fdm-products");
+        verify(pipelineExecutionService, never()).submitArtifactChain(anyLong(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("metric-queries: превышен лимит ручных запусков — 429")
+    void rejectsMetricQueriesWhenLimitExceeded() {
+        when(pipelineRunRepository.countActiveRunsByAuthorAndSource(eq(42), eq(5), anyList())).thenReturn(3L);
+
+        assertThatThrownBy(() -> service.createImportRun(metricRequest("product"), 42))
+                .isInstanceOf(ManualRunLimitExceededException.class)
+                .hasMessageContaining("лимит");
+        verify(sourceMetricClient, never()).fetchAll();
+    }
+
+    @Test
+    @DisplayName("metric-queries: без автора лимит не проверяется")
+    void skipsLimitWithoutAuthor() {
+        when(sourceMetricClient.fetchAll()).thenReturn(metricSource("beeatlas", "https://grafana/d/abc/x"));
+
+        service.createImportRun(metricRequest("product"), null);
+
+        verify(pipelineRunRepository, never()).countActiveRunsByAuthorAndSource(any(), any(), anyList());
+        verify(pipelineExecutionService).submitArtifactChain(77L,
+                PipelineRunImportService.METRIC_QUERIES_TYPE, PipelineRunImportService.METRIC_QUERIES_TYPE);
+    }
+
+    @Test
+    @DisplayName("metric-queries: допустим только source=manual")
+    void rejectsNonManualSourceForMetricQueries() {
+        CreatePipelineRunRequest request = metricRequest("product");
+        request.setSource("confluence");
+
+        assertThatThrownBy(() -> service.createImportRun(request, 42))
+                .isInstanceOf(PipelineRunBadRequestException.class)
+                .hasMessageContaining("source=manual");
+    }
+
+    private CreatePipelineRunRequest metricRequest(String entityType) {
+        CreatePipelineRunRequest request = new CreatePipelineRunRequest();
+        request.setArtifactType(PipelineRunImportService.METRIC_QUERIES_TYPE);
+        request.setArtifactUid("beeatlas");
+        request.setSource("manual");
+        String json = entityType == null ? "{}" : "{\"entityType\":\"" + entityType + "\"}";
+        try {
+            request.setPayload(objectMapper.readTree(json));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        return request;
+    }
+
+    private SourceMetricDto metricSource(String alias, String url) {
+        ProductMetricDto product = new ProductMetricDto();
+        product.setAlias(alias);
+        product.setSourceMetric(url);
+        SourceMetricDto dto = new SourceMetricDto();
+        dto.setProducts(List.of(product));
+        return dto;
     }
 
     private CreatePipelineRunRequest structurizrRequest(String payloadJson) {

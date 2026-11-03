@@ -8,8 +8,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import ru.beeline.staging.grafana.GrafanaClient;
 import ru.beeline.staging.grafana.dto.GrafanaDatasource;
-import ru.beeline.staging.product.FdmSourceMetricCatalog;
-import ru.beeline.staging.product.FdmSourceMetricCatalog.SourceMetricEntry;
 import ru.beeline.staging.repository.RawDataRefRepository;
 
 import java.nio.charset.StandardCharsets;
@@ -29,11 +27,11 @@ public class MetricQueriesAdapter implements ArtifactAdapter {
 
     private static final String DATASOURCE_VARIABLE_NAME = "DATASOURCE";
     private static final String DATASOURCE_PLACEHOLDER   = "${DATASOURCE}";
+    private static final String MANUAL_SOURCE_SYSTEM     = "beeatlas-ui";
 
-    private final FdmSourceMetricCatalog sourceMetricCatalog;
-    private final GrafanaClient          grafanaClient;
-    private final RawDataRefRepository   rawDataRefRepository;
-    private final ObjectMapper           objectMapper;
+    private final GrafanaClient        grafanaClient;
+    private final RawDataRefRepository rawDataRefRepository;
+    private final ObjectMapper         objectMapper;
 
     private final Map<String, String> dashboardCache = new ConcurrentHashMap<>();
     private final Map<String, List<GrafanaDatasource>> datasourceCache = new ConcurrentHashMap<>();
@@ -43,25 +41,25 @@ public class MetricQueriesAdapter implements ArtifactAdapter {
     public String moduleCode() { return MODULE_CODE; }
 
     @Override
-    public String description() { return "Loads a Grafana dashboard (Full Export) by fdm sourceMetric URL"; }
+    public String description() {
+        return "Loads a Grafana dashboard (Full Export) by the artifact's sourceMetric URL";
+    }
 
     @Override
     public Map<String, Object> load(String artifactUid, String sourceId, StageContext context) throws Exception {
-        SourceMetricEntry source = sourceMetricCatalog.findByUid(artifactUid)
-                .orElseThrow(() -> new IllegalStateException(
-                        "source-metric no longer present in fdm-products: uid=" + artifactUid));
+        String apiMetricTemplateUrl = context.payloadText("apiMetricTemplateUrl");
+        if (apiMetricTemplateUrl == null || apiMetricTemplateUrl.isBlank()) {
+            throw new IllegalStateException(
+                    "Artifact metadata has no apiMetricTemplateUrl (sourceMetric): uid=" + artifactUid);
+        }
 
         Map<String, Object> sourceMetadata = new LinkedHashMap<>();
-        sourceMetadata.put("entity_type", source.entityType());
-        sourceMetadata.put("name", source.name());
-        sourceMetadata.put("apiMetricTemplateUrl", source.sourceMetric());
-        sourceMetadata.put("fdmId", source.fdmId());
+        sourceMetadata.put("entity_type", context.payloadText("entity_type"));
+        sourceMetadata.put("name", context.payloadText("name"));
+        sourceMetadata.put("apiMetricTemplateUrl", apiMetricTemplateUrl);
 
-        String dashboardUid = GrafanaClient.extractDashboardUid(source.sourceMetric());
-        String dashboardJson = dashboardCache.computeIfAbsent(dashboardUid, uid -> {
-            log.info("Fetching Grafana dashboard uid={} for artifactUid={}", uid, artifactUid);
-            return grafanaClient.getDashboardByUID(uid);
-        });
+        String dashboardUid = GrafanaClient.extractDashboardUid(apiMetricTemplateUrl);
+        String dashboardJson = loadDashboardJson(dashboardUid, artifactUid, context);
         JsonNode dashboardRoot = objectMapper.readTree(dashboardJson);
 
         Map<String, Object> resolvedDatasources = resolveDatasources(dashboardRoot);
@@ -83,6 +81,20 @@ public class MetricQueriesAdapter implements ArtifactAdapter {
                 artifactUid, result.getId(), inserted, content.length);
 
         return Map.of("rawDataRefId", result.getId(), "contentHash", contentHash, "skipped", !inserted);
+    }
+
+    private String loadDashboardJson(String dashboardUid, String artifactUid, StageContext context) {
+        if (MANUAL_SOURCE_SYSTEM.equals(context.sourceCode())) {
+            log.info("Manual run: fetching fresh Grafana dashboard uid={} for artifactUid={}",
+                    dashboardUid, artifactUid);
+            String dashboardJson = grafanaClient.getDashboardByUID(dashboardUid);
+            dashboardCache.put(dashboardUid, dashboardJson);
+            return dashboardJson;
+        }
+        return dashboardCache.computeIfAbsent(dashboardUid, uid -> {
+            log.info("Fetching Grafana dashboard uid={} for artifactUid={}", uid, artifactUid);
+            return grafanaClient.getDashboardByUID(uid);
+        });
     }
 
     private Map<String, Object> resolveDatasources(JsonNode dashboardRoot) {

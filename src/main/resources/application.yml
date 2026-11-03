@@ -52,6 +52,11 @@ staging:
       url: ${STAGING_SPARX_DATASOURCE_URL:}
       username: ${STAGING_SPARX_DATASOURCE_USERNAME:}
       password: ${STAGING_SPARX_DATASOURCE_PASSWORD:}
+  migration:
+    source-metric:
+      report-dir: ${STAGING_MIGRATION_SOURCE_METRIC_REPORT_DIR:${java.io.tmpdir}/beeatlas/source-metric-migration}
+  manual-run:
+    max-active-per-user: ${STAGING_MANUAL_RUN_MAX_ACTIVE_PER_USER:3}
   grafana:
     url: ${STAGING_GRAFANA_URL:}
     token: ${STAGING_GRAFANA_TOKEN:}

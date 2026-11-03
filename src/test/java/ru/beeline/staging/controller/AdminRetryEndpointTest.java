@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import ru.beeline.staging.domain.PipelineRun;
+import ru.beeline.staging.migration.SourceMetricMigrationService;
 import ru.beeline.staging.repository.ConfigurationRepository;
 import ru.beeline.staging.repository.PipelineRunRepository;
 import ru.beeline.staging.service.ArtifactNoticeService;
@@ -19,10 +20,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Optional;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -35,6 +39,7 @@ class AdminRetryEndpointTest {
     private static final long RUN_ID = 999999999L;
 
     private PipelineRunRepository pipelineRunRepository;
+    private ConfigurationRepository configurationRepository;
     private PipelineRunService pipelineRunService;
     private PipelineExecutionService pipelineExecutionService;
     private MockMvc mockMvc;
@@ -42,15 +47,17 @@ class AdminRetryEndpointTest {
     @BeforeEach
     void setUp() {
         pipelineRunRepository = mock(PipelineRunRepository.class);
+        configurationRepository = mock(ConfigurationRepository.class);
         pipelineRunService = mock(PipelineRunService.class);
         pipelineExecutionService = mock(PipelineExecutionService.class);
         AdminController controller = new AdminController(
-                mock(ConfigurationRepository.class),
+                configurationRepository,
                 mock(PipelineTickScheduler.class),
                 pipelineExecutionService,
                 pipelineRunService,
                 pipelineRunRepository,
-                mock(ArtifactNoticeService.class));
+                mock(ArtifactNoticeService.class),
+                mock(SourceMetricMigrationService.class));
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 

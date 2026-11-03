@@ -5,11 +5,15 @@
 package ru.beeline.staging.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.beeline.staging.client.DocumentServiceClient;
+import ru.beeline.staging.client.SourceMetricClient;
 import ru.beeline.staging.domain.Configuration;
 import ru.beeline.staging.domain.PipelineRun;
 import ru.beeline.staging.domain.SourceSystem;
@@ -17,8 +21,13 @@ import ru.beeline.staging.dto.pipelinerun.CreatePipelineRunRequest;
 import ru.beeline.staging.dto.pipelinerun.CreatePipelineRunResponse;
 import ru.beeline.staging.exception.ActivePipelineRunException;
 import ru.beeline.staging.exception.DocumentNotFoundException;
+import ru.beeline.staging.exception.ManualRunLimitExceededException;
 import ru.beeline.staging.exception.PipelineRunBadRequestException;
 import ru.beeline.staging.exception.PipelineRunNotFoundException;
+import ru.beeline.staging.product.dto.ContainerMetricDto;
+import ru.beeline.staging.product.dto.InterfaceMetricDto;
+import ru.beeline.staging.product.dto.ProductMetricDto;
+import ru.beeline.staging.product.dto.SourceMetricDto;
 import ru.beeline.staging.repository.ConfigurationRepository;
 import ru.beeline.staging.repository.DataTypeRepository;
 import ru.beeline.staging.repository.PipelineRunRepository;
@@ -28,6 +37,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 @Slf4j
 @Service
@@ -38,6 +48,10 @@ public class PipelineRunImportService {
     public static final String E2E_PLANTUML_TYPE = "e2e-plantuml";
     public static final String STRUCTURIZR_SEQUENCE_TYPE = "structurizr-sequence";
     public static final String STRUCTURIZR_ARCHITECTURE_TYPE = "structurizr-architecture";
+    public static final String METRIC_QUERIES_TYPE = "metric-queries";
+
+    private static final String MANUAL_SOURCE_SYSTEM = "beeatlas-ui";
+    private static final Set<String> METRIC_ENTITY_TYPES = Set.of("product", "container", "interface");
 
     private static final int MAX_BRANCH_LENGTH = 64;
     private static final int MAX_PLANT_UML_BYTES = 512 * 1024;
@@ -58,6 +72,10 @@ public class PipelineRunImportService {
     private final ConfigurationRepository configurationRepository;
     private final DocumentServiceClient documentServiceClient;
     private final PipelineExecutionService pipelineExecutionService;
+    private final SourceMetricClient sourceMetricClient;
+
+    @Value("${staging.manual-run.max-active-per-user:3}")
+    private int maxActiveManualRunsPerUser;
 
     @Transactional
     public CreatePipelineRunResponse createImportRun(CreatePipelineRunRequest request, Integer createdByUserId) {
@@ -80,6 +98,10 @@ public class PipelineRunImportService {
         Long supersededRunId = cancelSupersededRun(request.getSupersedesRunId());
         if (supersededRunId == null) {
             rejectIfActiveRunExists(artifactUid, artifactType);
+        }
+        if (METRIC_QUERIES_TYPE.equals(artifactType)) {
+            rejectIfManualRunLimitExceeded(createdByUserId, sourceSystem);
+            payload = resolveMetricQueriesPayload(artifactUid, payload);
         }
 
         PipelineRun run = new PipelineRun();
@@ -110,15 +132,21 @@ public class PipelineRunImportService {
     }
 
     private Long manualConfigurationId(String artifactType) {
-        return configurationRepository.findByArtifactTypeAndIsActiveTrue(artifactType).stream()
+        Long id = configurationRepository.findByArtifactTypeAndIsActiveTrue(artifactType).stream()
                 .filter(configuration -> configuration.getScheduleIntervalSeconds() == null)
                 .map(Configuration::getId)
                 .findFirst()
                 .orElse(null);
+        if (id == null) {
+            log.warn("No active manual configuration (schedule_interval_seconds IS NULL) for artifactType={}; "
+                    + "the run will be created with configuration_id=null", artifactType);
+        }
+        return id;
     }
 
     private SourceSystem resolveSourceSystem(String artifactType, String source) {
-        if ((E2E_PLANTUML_TYPE.equals(artifactType) || STRUCTURIZR_SEQUENCE_TYPE.equals(artifactType))
+        if ((E2E_PLANTUML_TYPE.equals(artifactType) || STRUCTURIZR_SEQUENCE_TYPE.equals(artifactType)
+                || METRIC_QUERIES_TYPE.equals(artifactType))
                 && !MANUAL_SOURCE.equals(source)) {
             throw new PipelineRunBadRequestException(
                     "Для типа " + artifactType + " допустим только source=" + MANUAL_SOURCE);
@@ -138,7 +166,16 @@ public class PipelineRunImportService {
             case E2E_PLANTUML_TYPE -> validateE2ePlantUmlPayload(payload);
             case STRUCTURIZR_SEQUENCE_TYPE -> validateStructurizrSequencePayload(payload);
             case STRUCTURIZR_ARCHITECTURE_TYPE -> validateStructurizrArchitecturePayload(payload);
+            case METRIC_QUERIES_TYPE -> validateMetricQueriesPayload(payload);
             default -> { }
+        }
+    }
+
+    private void validateMetricQueriesPayload(JsonNode payload) {
+        String entityType = requirePayloadField(payload, "entityType");
+        if (!METRIC_ENTITY_TYPES.contains(entityType)) {
+            throw new PipelineRunBadRequestException(
+                    "Поле payload.entityType должно быть одним из: product, container, interface");
         }
     }
 
@@ -232,6 +269,63 @@ public class PipelineRunImportService {
                     "Для артефакта уже выполняется запуск: artifactUid=" + artifactUid, active.get().getId());
         }
     }
+
+    private void rejectIfManualRunLimitExceeded(Integer authorId, SourceSystem sourceSystem) {
+        if (authorId == null) {
+            return;
+        }
+        long active = pipelineRunRepository.countActiveRunsByAuthorAndSource(
+                authorId, sourceSystem.getId(), TERMINAL_STATUSES);
+        if (active >= maxActiveManualRunsPerUser) {
+            throw new ManualRunLimitExceededException(
+                    "Превышен лимит одновременных ручных запусков: не более " + maxActiveManualRunsPerUser);
+        }
+    }
+
+    private JsonNode resolveMetricQueriesPayload(String artifactUid, JsonNode payload) {
+        String entityType = text(payload, "entityType");
+        MetricSource source = findMetricSource(sourceMetricClient.fetchAll(), artifactUid, entityType);
+        if (source == null) {
+            throw new PipelineRunNotFoundException(
+                    "Сущность не найдена в fdm-products: artifactUid=" + artifactUid + ", entityType=" + entityType);
+        }
+        ObjectNode resolved = JsonNodeFactory.instance.objectNode();
+        resolved.put("entity_type", entityType);
+        resolved.put("name", source.name());
+        resolved.put("apiMetricTemplateUrl", source.url());
+        return resolved;
+    }
+
+    private MetricSource findMetricSource(SourceMetricDto response, String uid, String entityType) {
+        return switch (entityType) {
+            case "product" -> nullSafe(response.getProducts()).stream()
+                    .filter(item -> uid.equals(item.getAlias()) && hasText(item.getSourceMetric()))
+                    .findFirst()
+                    .map(item -> new MetricSource(item.getAlias(), item.getSourceMetric()))
+                    .orElse(null);
+            case "container" -> nullSafe(response.getContainers()).stream()
+                    .filter(item -> uid.equals(item.getCode()) && hasText(item.getSourceMetric()))
+                    .findFirst()
+                    .map(item -> new MetricSource(item.getCode(), item.getSourceMetric()))
+                    .orElse(null);
+            case "interface" -> nullSafe(response.getInterfaces()).stream()
+                    .filter(item -> uid.equals(item.getCode()) && hasText(item.getSourceMetric()))
+                    .findFirst()
+                    .map(item -> new MetricSource(item.getCode(), item.getSourceMetric()))
+                    .orElse(null);
+            default -> null;
+        };
+    }
+
+    private static <T> List<T> nullSafe(List<T> list) {
+        return list != null ? list : List.of();
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private record MetricSource(String name, String url) { }
 
     private String resolveBranch(String branch) {
         if (branch == null || branch.isBlank()) {

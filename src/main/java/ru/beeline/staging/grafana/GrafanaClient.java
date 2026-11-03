@@ -1,6 +1,7 @@
 package ru.beeline.staging.grafana;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -29,7 +30,7 @@ public class GrafanaClient {
     private final int retryCount;
     private final long retryDelayMs;
 
-    public GrafanaClient(RestTemplate restTemplate,
+    public GrafanaClient(@Qualifier("grafanaRestTemplate") RestTemplate restTemplate,
                           @Value("${staging.grafana.url}") String baseUrl,
                           @Value("${staging.grafana.token}") String token,
                           @Value("${integration.grafana.retry-count:3}") int retryCount,
@@ -49,7 +50,7 @@ public class GrafanaClient {
         return matcher.group(1);
     }
 
-    public String getDashboardByUID(String uid) {
+    public String   getDashboardByUID(String uid) {
         String url = baseUrl + "/api/dashboards/uid/" + uid;
         return callWithRetry(url, String.class);
     }

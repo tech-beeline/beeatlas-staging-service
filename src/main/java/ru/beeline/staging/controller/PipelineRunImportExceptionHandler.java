@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import ru.beeline.staging.exception.ActivePipelineRunException;
+import ru.beeline.staging.exception.ManualRunLimitExceededException;
 import ru.beeline.staging.exception.PipelineRunBadRequestException;
 import ru.beeline.staging.exception.PipelineRunConflictException;
 import ru.beeline.staging.exception.PipelineRunForbiddenException;
@@ -52,6 +53,11 @@ public class PipelineRunImportExceptionHandler {
         body.put("error", e.getMessage());
         body.put("unresolvedParts", e.getUnresolvedParts());
         return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+    }
+
+    @ExceptionHandler(ManualRunLimitExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleManualRunLimit(ManualRunLimitExceededException e) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of("error", e.getMessage()));
     }
 
     @ExceptionHandler(PipelineRunForbiddenException.class)

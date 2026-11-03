@@ -8,10 +8,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import ru.beeline.staging.dto.notice.ArtifactNotice;
 import ru.beeline.staging.dto.notice.ValidateResult;
+import ru.beeline.staging.grafana.GrafanaPanelTraversal;
+import ru.beeline.staging.grafana.GrafanaPanelTraversal.PanelNode;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Component
@@ -22,6 +25,9 @@ public class MetricQueriesValidator implements ArtifactValidator {
 
     private static final Set<String> TARGET_REF_IDS = Set.of("A75", "A95", "B", "C", "E4xx");
     private static final Set<String> KNOWN_DATASOURCE_TYPES = Set.of("prometheus", "elasticsearch", "opensearch", "grafana");
+    private static final Set<String> ALLOWED_ENTITY_TYPES = Set.of("product", "container", "interface", "object");
+    private static final Pattern GRAFANA_DASHBOARD_URL = Pattern.compile("/d(?:-solo)?/[^/]+");
+    private static final Pattern ABSOLUTE_HTTP_URL = Pattern.compile("(?i)^https?://\\S+$");
 
     private final ObjectMapper objectMapper;
 
@@ -29,14 +35,18 @@ public class MetricQueriesValidator implements ArtifactValidator {
     public String moduleCode() { return MODULE_CODE; }
 
     @Override
-    public String description() { return "Validates the grafanaDashboard section (dashboard JSON structure, panels[0] targets)"; }
+    public String description() {
+        return "Validates sourceMetadata (sourceMetric URL) and the grafanaDashboard section (dashboard JSON structure, panels[0] targets)";
+    }
 
     @Override
     public ValidateResult validate(String artifactUid, String rawContent, StageContext context) throws Exception {
         JsonNode root = objectMapper.readTree(rawContent);
         JsonNode dashboardWrapper = root.path("grafanaDashboard");
         List<ArtifactNotice> notices = new ArrayList<>();
-        validateSourceMetricUrl(root, artifactUid, notices);
+
+        JsonNode sourceMetadata = root.has("sourceMetadata") ? root.get("sourceMetadata") : root.path("sparxMetadata");
+        validateSourceMetadata(sourceMetadata, artifactUid, notices);
 
         if (dashboardWrapper.isMissingNode() || dashboardWrapper.isNull() || !dashboardWrapper.path("dashboard").isObject()) {
             notices.add(error("metric_queries.validation.grafana.invalid_dashboard",
@@ -62,7 +72,7 @@ public class MetricQueriesValidator implements ArtifactValidator {
                     "/grafanaDashboard/dashboard/panels"));
         }
 
-        validateFirstPanel(panels.get(0), artifactUid, notices);
+        validateFirstPanelTree(panels, artifactUid, notices);
         validateTargetsOutsideFirstPanel(panels, artifactUid, notices);
 
         long errorCount = notices.stream().filter(n -> "error".equals(n.level())).count();
@@ -70,50 +80,69 @@ public class MetricQueriesValidator implements ArtifactValidator {
         return notices.isEmpty() ? ValidateResult.empty() : ValidateResult.of(notices);
     }
 
-    private void validateSourceMetricUrl(JsonNode root, String artifactUid, List<ArtifactNotice> notices) {
-        JsonNode metadata = root.path("sourceMetadata");
-        if (metadata.isMissingNode() || metadata.isNull()) {
-            metadata = root.path("sparxMetadata");
-        }
-        if (metadata.isMissingNode() || metadata.isNull()) {
+    private void validateSourceMetadata(JsonNode metadata, String artifactUid, List<ArtifactNotice> notices) {
+        if (metadata == null || metadata.isMissingNode() || metadata.isNull() || !metadata.isObject()) {
+            notices.add(error("metric_queries.validation.metadata.invalid_schema",
+                    "sourceMetadata is missing or not an object", artifactUid, "/sourceMetadata"));
             return;
         }
+
         String url = metadata.path("apiMetricTemplateUrl").asText(null);
-        if (url == null || url.isBlank()) {
-            notices.add(error("metric_queries.validation.source_metric.missing_url",
-                    "sourceMetric URL is missing", artifactUid, "/sourceMetadata/apiMetricTemplateUrl"));
-            return;
-        }
-        if (!url.contains("/d/") && !url.contains("/d-solo/")) {
-            notices.add(error("metric_queries.validation.source_metric.not_grafana_url",
-                    "sourceMetric is not a Grafana dashboard URL: " + url, artifactUid,
+        if (url == null || url.isBlank() || !ABSOLUTE_HTTP_URL.matcher(url).matches()) {
+            notices.add(error("metric_queries.validation.metadata.invalid_url",
+                    "sourceMetadata.apiMetricTemplateUrl is missing or not an absolute URL", artifactUid,
                     "/sourceMetadata/apiMetricTemplateUrl"));
+        } else if (!GRAFANA_DASHBOARD_URL.matcher(url).find()) {
+            notices.add(error("metric_queries.validation.metadata.not_grafana_url",
+                    "sourceMetadata.apiMetricTemplateUrl is not a Grafana dashboard URL: " + url, artifactUid,
+                    "/sourceMetadata/apiMetricTemplateUrl"));
+        }
+
+        String entityType = metadata.path("entity_type").asText(null);
+        if (entityType == null || !ALLOWED_ENTITY_TYPES.contains(entityType)) {
+            notices.add(error("metric_queries.validation.metadata.invalid_entity_type",
+                    "sourceMetadata.entity_type is missing or unknown: " + entityType, artifactUid,
+                    "/sourceMetadata/entity_type"));
+        }
+
+        String name = metadata.path("name").asText(null);
+        if (name == null || name.isBlank()) {
+            notices.add(warning("metric_queries.validation.metadata.empty_name",
+                    "sourceMetadata.name is empty", artifactUid, "/sourceMetadata/name"));
         }
     }
 
-    private void validateFirstPanel(JsonNode panel0, String artifactUid, List<ArtifactNotice> notices) {
-        JsonNode datasource = panel0.path("datasource");
-        String datasourceType = normalizeDatasourceType(datasource.path("type").asText(null));
-
-        if (!datasource.isMissingNode() && !datasource.isNull()
-                && (datasource.path("type").isMissingNode() || !datasource.path("type").isTextual())) {
-            notices.add(warning("metric_queries.validation.grafana.invalid_panel_datasource",
-                    "panels[0].datasource is present but has no textual 'type'", artifactUid,
-                    "/grafanaDashboard/dashboard/panels/0/datasource"));
-        }
-        if (!datasource.isMissingNode() && !datasource.isNull()
-                && datasource.path("type").isTextual() && !KNOWN_DATASOURCE_TYPES.contains(datasource.path("type").asText())) {
-            notices.add(warning("metric_queries.validation.grafana.unknown_datasource_type",
-                    "panels[0].datasource.type='" + datasource.path("type").asText() + "' is not a known type", artifactUid,
-                    "/grafanaDashboard/dashboard/panels/0/datasource"));
-        }
-
-        JsonNode targets = panel0.path("targets");
+    private void validateFirstPanelTree(JsonNode panels, String artifactUid, List<ArtifactNotice> notices) {
         boolean hasTargetMetric = false;
-        if (targets.isArray()) {
+
+        for (PanelNode panelNode : GrafanaPanelTraversal.firstPanelTree(panels)) {
+            JsonNode datasource = panelNode.panel().path("datasource");
+            JsonNode effectiveDatasource = panelNode.effectiveDatasource();
+            String datasourceType = effectiveDatasource == null
+                    ? null
+                    : normalizeDatasourceType(effectiveDatasource.path("type").asText(null));
+
+            if (!datasource.isMissingNode() && !datasource.isNull()
+                    && (datasource.path("type").isMissingNode() || !datasource.path("type").isTextual())) {
+                notices.add(warning("metric_queries.validation.grafana.invalid_panel_datasource",
+                        "panel datasource is present but has no textual 'type'", artifactUid,
+                        panelNode.pointer() + "/datasource"));
+            }
+            if (!datasource.isMissingNode() && !datasource.isNull()
+                    && datasource.path("type").isTextual()
+                    && !KNOWN_DATASOURCE_TYPES.contains(datasource.path("type").asText())) {
+                notices.add(warning("metric_queries.validation.grafana.unknown_datasource_type",
+                        "datasource.type='" + datasource.path("type").asText() + "' is not a known type", artifactUid,
+                        panelNode.pointer() + "/datasource"));
+            }
+
+            JsonNode targets = panelNode.panel().path("targets");
+            if (!targets.isArray()) {
+                continue;
+            }
             for (int i = 0; i < targets.size(); i++) {
                 JsonNode target = targets.get(i);
-                String context = "/grafanaDashboard/dashboard/panels/0/targets/" + i;
+                String context = panelNode.pointer() + "/targets/" + i;
                 String refId = target.path("refId").asText(null);
 
                 if (refId == null || refId.isBlank()) {
@@ -130,7 +159,7 @@ public class MetricQueriesValidator implements ArtifactValidator {
 
         if (!hasTargetMetric) {
             notices.add(warning("metric_queries.validation.grafana.no_target_metrics",
-                    "no target with refId in {A75,A95,B,C,E4xx} found in panels[0]", artifactUid,
+                    "no target with refId in {A75,A95,B,C,E4xx} found in panels[0] tree", artifactUid,
                     "/grafanaDashboard/dashboard/panels/0/targets"));
         }
     }
@@ -154,14 +183,17 @@ public class MetricQueriesValidator implements ArtifactValidator {
 
     private void validateTargetsOutsideFirstPanel(JsonNode panels, String artifactUid, List<ArtifactNotice> notices) {
         for (int p = 1; p < panels.size(); p++) {
-            JsonNode targets = panels.get(p).path("targets");
-            if (!targets.isArray()) continue;
-            for (int i = 0; i < targets.size(); i++) {
-                String refId = targets.get(i).path("refId").asText(null);
-                if (TARGET_REF_IDS.contains(refId)) {
-                    notices.add(warning("metric_queries.validation.grafana.targets_outside_first_panel",
-                            "target refId=" + refId + " found in panels[" + p + "], ignored by Transformer", artifactUid,
-                            "/grafanaDashboard/dashboard/panels/" + p + "/targets/" + i));
+            String panelPointer = "/grafanaDashboard/dashboard/panels/" + p;
+            for (PanelNode panelNode : GrafanaPanelTraversal.treeOf(panels.get(p), panelPointer, null)) {
+                JsonNode targets = panelNode.panel().path("targets");
+                if (!targets.isArray()) continue;
+                for (int i = 0; i < targets.size(); i++) {
+                    String refId = targets.get(i).path("refId").asText(null);
+                    if (TARGET_REF_IDS.contains(refId)) {
+                        notices.add(warning("metric_queries.validation.grafana.targets_outside_first_panel",
+                                "target refId=" + refId + " found outside panels[0], ignored by Transformer",
+                                artifactUid, panelNode.pointer() + "/targets/" + i));
+                    }
                 }
             }
         }

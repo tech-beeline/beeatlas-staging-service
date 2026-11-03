@@ -13,8 +13,8 @@ import org.springframework.web.util.UriComponentsBuilder;
 import ru.beeline.staging.product.dto.ContainerByCodeSummary;
 import ru.beeline.staging.product.dto.OperationSearchResponse;
 import ru.beeline.staging.product.dto.ProductAliasSummary;
+import ru.beeline.staging.product.dto.ProductInterfaceSummary;
 import ru.beeline.staging.product.dto.ProductSummary;
-import ru.beeline.staging.product.dto.source.SourceMetricResponse;
 import ru.beeline.staging.product.dto.search.MatchedArchOperation;
 import ru.beeline.staging.product.dto.search.OperationMatchCandidate;
 
@@ -96,6 +96,20 @@ public class ProductServiceClient {
         }
     }
 
+    public List<ProductInterfaceSummary> listInterfacesByProduct(String alias) {
+        String url = UriComponentsBuilder.fromHttpUrl(baseUrl + "/api/v1/product/{alias}/interface/arch")
+                .buildAndExpand(alias)
+                .toUriString();
+        log.info("Fetching product interfaces: alias={} url={}", alias, url);
+        try {
+            ProductInterfaceSummary[] interfaces = restTemplate.getForObject(url, ProductInterfaceSummary[].class);
+            return interfaces != null ? List.of(interfaces) : List.of();
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to fetch product interfaces: alias=" + alias
+                    + " url=" + url + " — " + e.getMessage(), e);
+        }
+    }
+
     public List<MatchedArchOperation> searchMatchedOperations(List<OperationMatchCandidate> candidates) {
         if (candidates == null || candidates.isEmpty()) {
             return List.of();
@@ -108,17 +122,6 @@ public class ProductServiceClient {
         } catch (Exception e) {
             throw new IllegalStateException("Failed to search matched operations: url=" + url
                     + " candidates=" + candidates.size() + " — " + e.getMessage(), e);
-        }
-    }
-
-    public SourceMetricResponse getSourceMetrics() {
-        String url = baseUrl + "/api/v1/source-metric";
-        log.info("Fetching source metrics: url={}", url);
-        try {
-            SourceMetricResponse response = restTemplate.getForObject(url, SourceMetricResponse.class);
-            return response != null ? response : new SourceMetricResponse();
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to fetch source metrics: url=" + url + " — " + e.getMessage(), e);
         }
     }
 
