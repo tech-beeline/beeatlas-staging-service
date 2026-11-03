@@ -207,7 +207,9 @@ public class PipelineExecutionService {
             return pipelineRunService.createRun(
                     null, config.getArtifactType(), config.getId(), UUID.randomUUID().toString(), null);
         } catch (DataIntegrityViolationException e) {
-            log.debug("Skip configId={} — another instance already started a scan for it", config.getId());
+            log.warn("Skip configId={} — an active scan for this configuration already exists "
+                    + "(another instance started it or an unfinished scan holds the slot): {}",
+                    config.getId(), e.getMostSpecificCause().getMessage());
             return null;
         }
     }

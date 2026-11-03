@@ -29,7 +29,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class PipelineTickScheduler {
 
-    private static final List<String> TERMINAL_STATUSES = List.of("completed", "failed");
+    private static final List<String> TERMINAL_STATUSES = List.of("completed", "failed", "cancelled");
+    static final String STUCK_SCAN_STAGE = "pre-adapter";
 
     private final ConfigurationRepository  configurationRepository;
     private final PipelineRunRepository    pipelineRunRepository;
@@ -88,6 +89,10 @@ public class PipelineTickScheduler {
             log.error("configId={}: scan run {} has been active since {} (> {} min) — treating it as stuck, "
                             + "unblocking the scheduler for this configuration instead of skipping forever.",
                     config.getId(), activeScan.getId(), activeScan.getStartedAt(), stuckScanThresholdMinutes);
+            // While the stuck scan stays active it holds the "one active scan per configuration" index slot
+            // and the new scan cannot be inserted.
+            pipelineRunRepository.markFailed(activeScan.getId(),
+                    "Scan stuck: active for more than " + stuckScanThresholdMinutes + " min", STUCK_SCAN_STAGE);
             return false;
         }
 

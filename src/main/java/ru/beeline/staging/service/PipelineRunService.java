@@ -266,6 +266,8 @@ public class PipelineRunService {
             throw new IllegalStateException("PipelineRun " + runId + " is not failed (status=" + run.getStatus() + ")");
         }
         runRepository.markRetrying(runId);
+        // Manual retry gets the full auto-retry budget again: otherwise one failure re-blocks the run at once.
+        runRepository.resetRetryCount(runId);
         log.info("Retry requested for pipelineRunId={}", runId);
     }
 

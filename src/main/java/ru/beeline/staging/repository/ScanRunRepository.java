@@ -50,6 +50,11 @@ public class ScanRunRepository {
                 FROM cte_scans s
                 JOIN staging.source_artifacts sa ON sa.last_seen_scan_run_id = s.id
                 WHERE sa.last_run_id IS NOT NULL
+                UNION
+                SELECT s.id, elem.child_id::bigint
+                FROM cte_scans s
+                JOIN staging.pipeline_runs scan ON scan.id = s.id
+                CROSS JOIN LATERAL jsonb_array_elements_text(scan.child_run_ids) AS elem(child_id)
             ), cte_durations AS (
                 SELECT
                     sr.scan_id,
@@ -112,8 +117,15 @@ public class ScanRunRepository {
                 SELECT
                     s.id, r.status, count(*) as cnt
                 FROM cte_scans s
-                JOIN staging.source_artifacts sa ON sa.last_seen_scan_run_id = s.id
-                JOIN staging.pipeline_runs r ON r.id = sa.last_run_id
+                CROSS JOIN LATERAL (
+                    SELECT sa.last_run_id AS run_id
+                    FROM staging.source_artifacts sa
+                    WHERE sa.last_seen_scan_run_id = s.id
+                    UNION
+                    SELECT elem.child_id::bigint
+                    FROM jsonb_array_elements_text(s.child_run_ids) AS elem(child_id)
+                ) child_run
+                JOIN staging.pipeline_runs r ON r.id = child_run.run_id
                 GROUP BY s.id, r.status
             ), cte_childs_snapshot AS (
                 SELECT
@@ -174,9 +186,15 @@ public class ScanRunRepository {
                     )
                     FROM (
                         SELECT pr.status, count(*) as cnt
-                        FROM staging.source_artifacts sa
-                        JOIN staging.pipeline_runs pr ON pr.id = sa.last_run_id
-                        WHERE sa.last_seen_scan_run_id = r.id
+                        FROM (
+                            SELECT sa.last_run_id AS run_id
+                            FROM staging.source_artifacts sa
+                            WHERE sa.last_seen_scan_run_id = r.id
+                            UNION
+                            SELECT elem.child_id::bigint
+                            FROM jsonb_array_elements_text(r.child_run_ids) AS elem(child_id)
+                        ) child_run
+                        JOIN staging.pipeline_runs pr ON pr.id = child_run.run_id
                         GROUP BY pr.status
                     ) child
                 ) as child_stats,

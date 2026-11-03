@@ -94,4 +94,15 @@ class PipelineRunServiceCancellationTest {
         run.setArtifactType("usecase");
         when(runRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
     }
+
+    @Test
+    @DisplayName("Ручной ретрай сбрасывает счётчик автоповторов — заблокированный запуск снова получает все попытки")
+    void manualRetryResetsRetryCount() {
+        givenRun("failed");
+
+        service.retryFailedRun(RUN_ID);
+
+        verify(runRepository).markRetrying(RUN_ID);
+        verify(runRepository).resetRetryCount(RUN_ID);
+    }
 }

@@ -18,6 +18,7 @@ import ru.beeline.staging.product.dto.ProductSummary;
 import ru.beeline.staging.product.dto.search.MatchedArchOperation;
 import ru.beeline.staging.product.dto.search.OperationMatchCandidate;
 
+import java.net.URI;
 import java.util.List;
 import java.util.Optional;
 
@@ -57,13 +58,17 @@ public class ProductServiceClient {
         }
     }
 
+    // URL собирается уже закодированным URI: строку RestTemplate кодирует ещё раз,
+    // и мнемоника с пробелом уходит как "%2520" и не находится.
     public List<ProductAliasSummary> getByAliases(List<String> aliases) {
         if (aliases == null || aliases.isEmpty()) {
             return List.of();
         }
-        String url = UriComponentsBuilder.fromHttpUrl(baseUrl + "/api/v1/product/by-aliases")
+        URI url = UriComponentsBuilder.fromHttpUrl(baseUrl + "/api/v1/product/by-aliases")
                 .queryParam("aliases", aliases)
-                .toUriString();
+                .build()
+                .encode()
+                .toUri();
         log.info("Fetching products by aliases: count={} url={}", aliases.size(), url);
         try {
             ProductAliasSummary[] products = restTemplate.getForObject(url, ProductAliasSummary[].class);
@@ -77,9 +82,11 @@ public class ProductServiceClient {
         if (codes == null || codes.isEmpty()) {
             return List.of();
         }
-        String url = UriComponentsBuilder.fromHttpUrl(baseUrl + "/api/v1/container/by-codes")
+        URI url = UriComponentsBuilder.fromHttpUrl(baseUrl + "/api/v1/container/by-codes")
                 .queryParam("codes", codes)
-                .toUriString();
+                .build()
+                .encode()
+                .toUri();
         log.info("Fetching containers by codes: count={} url={}", codes.size(), url);
         try {
             ContainerByCodeSummary[] containers = restTemplate.getForObject(url, ContainerByCodeSummary[].class);
@@ -119,10 +126,12 @@ public class ProductServiceClient {
     }
 
     public OperationSearchResponse searchOperation(String path, String type) {
-        String url = UriComponentsBuilder.fromHttpUrl(baseUrl + "/api/v1/operation")
+        URI url = UriComponentsBuilder.fromHttpUrl(baseUrl + "/api/v1/operation")
                 .queryParam("path", path)
                 .queryParamIfPresent("type", Optional.ofNullable(type))
-                .toUriString();
+                .build()
+                .encode()
+                .toUri();
         log.info("Searching operation: path={} type={} url={}", path, type, url);
         try {
             OperationSearchResponse response = restTemplate.getForObject(url, OperationSearchResponse.class);
