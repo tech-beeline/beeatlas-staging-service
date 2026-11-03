@@ -86,6 +86,12 @@ class ScenarioDecomposerTest {
                 .anyMatch(r -> "OP1".equals(r.getCallerOperationExtUid()) && "OP2".equals(r.getCalleeOperationExtUid()));
         assertThat(snapshot.getOperationRelations())
                 .noneMatch(r -> "OP3".equals(r.getCalleeOperationExtUid()));
+        assertThat(snapshot.getOperationRelations())
+                .extracting(E2ESequenceSnapshot.OperationRelationDraft::getCallerOperationExtUid,
+                        E2ESequenceSnapshot.OperationRelationDraft::getCalleeOperationExtUid,
+                        E2ESequenceSnapshot.OperationRelationDraft::getCallOrder)
+                .contains(org.assertj.core.groups.Tuple.tuple(null, "OP1", 1),
+                        org.assertj.core.groups.Tuple.tuple("OP1", "OP2", 1));
 
         assertThat(snapshot.getE2eScenario().getUid()).isEqualTo("D1");
         assertThat(snapshot.getE2eScenario().getBiStepUid()).isEqualTo("Step.01.00.00.00");
@@ -97,6 +103,60 @@ class ScenarioDecomposerTest {
         assertHasNotice(notices, "transform.exclude", "M5", "is_ret");
 
         assertThat(notices).allMatch(n -> "transform".equals(n.category()) || "match".equals(n.category()));
+    }
+
+    @Test
+    void numbersRootCallsAndResetsCallOrderPerInvocation() throws Exception {
+        String json = """
+            {
+              "entrance_diagram_uid": "D1",
+              "diagrams": [
+                {
+                  "uid": "D1",
+                  "name": "Root scenario",
+                  "notes": "step_id=Step.01.00.00.00",
+                  "messages": [
+                    {"uid":"M1","name":"CallB","start_object_id":1,"end_object_id":2,"operation_guid":"OP1","seqno":1,"pdata4":"0"},
+                    {"uid":"M2","name":"CallC","start_object_id":2,"end_object_id":3,"operation_guid":"OP2","seqno":2,"pdata4":"0"},
+                    {"uid":"M3","name":"CallD","start_object_id":1,"end_object_id":4,"operation_guid":"OP3","seqno":3,"pdata4":"0"}
+                  ]
+                }
+              ],
+              "objects": [
+                {"id":1,"name":"Actor","alias":"ACTOR"},
+                {"id":2,"name":"B","alias":"SYS_B"},
+                {"id":3,"name":"C","alias":"SYS_C"},
+                {"id":4,"name":"D","alias":"SYS_D"}
+              ],
+              "systems": [],
+              "containers": [
+                {"id":100,"code":"container.b.SYS_B","name":"Container B","system_code":"SYS_B"},
+                {"id":200,"code":"container.c.SYS_C","name":"Container C","system_code":"SYS_C"},
+                {"id":300,"code":"container.d.SYS_D","name":"Container D","system_code":"SYS_D"}
+              ],
+              "interfaces": [
+                {"id":10,"code":"iface.b.container.b.SYS_B","name":"Iface B","source":"manual","container_id":100,"tags":[{"property":"show_in_e2e","value":"0"},{"property":"app_front","value":"0"},{"property":"protocol","value":"rest"}]},
+                {"id":20,"code":"iface.c.container.c.SYS_C","name":"Iface C","source":"structurizr","container_id":200,"tags":[{"property":"show_in_e2e","value":"1"},{"property":"app_front","value":"0"}]},
+                {"id":30,"code":"iface.d.container.d.SYS_D","name":"Iface D","source":"manual","container_id":300,"tags":[{"property":"show_in_e2e","value":"0"},{"property":"app_front","value":"0"}]}
+              ],
+              "operations": [
+                {"uid":"OP1","name":"DoB","interface_id":10,"tags":[]},
+                {"uid":"OP2","name":"DoC","interface_id":20,"tags":[]},
+                {"uid":"OP3","name":"DoD","interface_id":30,"tags":[]}
+              ]
+            }
+            """;
+
+        ScenarioDecomposer.Result result = decomposer.decompose(objectMapper.readTree(json), "scenario-order");
+
+        assertThat(result.snapshot().getOperationRelations())
+                .extracting(E2ESequenceSnapshot.OperationRelationDraft::getCallerOperationExtUid,
+                        E2ESequenceSnapshot.OperationRelationDraft::getCalleeOperationExtUid,
+                        E2ESequenceSnapshot.OperationRelationDraft::getCallOrder)
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple(null, "OP1", 1),
+                        org.assertj.core.groups.Tuple.tuple("OP1", "OP2", 1),
+                        org.assertj.core.groups.Tuple.tuple(null, "OP3", 2));
     }
 
     @Test

@@ -239,9 +239,9 @@ class PlantUmlE2eDecomposerTest {
                         E2ESequenceSnapshot.OperationRelationDraft::getCalleeOperationExtUid,
                         E2ESequenceSnapshot.OperationRelationDraft::getCallOrder)
                 .containsExactly(
-                        org.assertj.core.groups.Tuple.tuple(null, root, 0),
-                        org.assertj.core.groups.Tuple.tuple(root, unmatched, 0),
-                        org.assertj.core.groups.Tuple.tuple(unmatched, nested, 0));
+                        org.assertj.core.groups.Tuple.tuple(null, root, 1),
+                        org.assertj.core.groups.Tuple.tuple(root, unmatched, 1),
+                        org.assertj.core.groups.Tuple.tuple(unmatched, nested, 1));
         assertThat(result.snapshot().getInterfaces()).extracting(E2ESequenceSnapshot.InterfaceDraft::getUid)
                 .contains(PlantUmlE2eDecomposer.interfaceUid(MOBILE,
                         PlantUmlE2eDecomposer.interfaceCode("GET", "/fcp-pi/v2/products")));
@@ -325,7 +325,7 @@ class PlantUmlE2eDecomposerTest {
 
         assertThat(relations.get(0).getCallerOperationExtUid()).isNull();
         assertThat(relations.get(0).getCalleeOperationExtUid()).isEqualTo(rootUid);
-        assertThat(relations.get(0).getCallOrder()).isZero();
+        assertThat(relations.get(0).getCallOrder()).isEqualTo(1);
         assertThat(relations.subList(1, relations.size()))
                 .allMatch(relation -> relation.getCallerOperationExtUid() != null);
         assertThat(result.snapshot().getOperations())
@@ -335,6 +335,16 @@ class PlantUmlE2eDecomposerTest {
                 .filteredOn(notice -> PlantUmlE2eDecomposer.EXCLUDE.equals(notice.code()))
                 .extracting(ArtifactNotice::details)
                 .anyMatch(details -> details.contains("reply"));
+    }
+
+    @Test
+    @DisplayName("call_order — 1-based позиция среди детей инвокации и сбрасывается на новой инвокации")
+    void assignsCallOrderPerInvocation() {
+        PlantUmlE2eDecomposer.Result result = decomposer.decompose(universalDiagram(), UID, "Оплата", null);
+
+        assertThat(result.snapshot().getOperationRelations())
+                .extracting(E2ESequenceSnapshot.OperationRelationDraft::getCallOrder)
+                .containsExactly(1, 1, 2, 3, 4, 1, 2);
     }
 
     @Test

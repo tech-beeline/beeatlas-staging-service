@@ -508,7 +508,6 @@ public class StructurizrDynamicViewDecomposer {
         Map<String, String> activeOperationByElement = new HashMap<>();
         Map<String, StructurizrSequencePauseContext.Call> activeNodeByElement = new HashMap<>();
         Map<String, String> excludedParentByElement = new HashMap<>();
-        Map<String, Integer> callOrderByCaller = new HashMap<>();
 
         for (Call call : calls) {
             Element receiver = call.receiver();
@@ -551,8 +550,9 @@ public class StructurizrDynamicViewDecomposer {
             }
 
             String callerOperation = activeOperationByElement.get(call.callerId());
-            String callerKey = callerOperation == null ? "" : callerOperation;
-            int callOrder = callOrderByCaller.merge(callerKey, 1, Integer::sum) - 1;
+            StructurizrSequencePauseContext.Call parent = activeNodeByElement.get(call.callerId());
+            List<StructurizrSequencePauseContext.Call> siblings = parent == null ? roots : parent.calls();
+            int callOrder = siblings.size() + 1;
 
             E2ESequenceSnapshot.OperationRelationDraft relation = new E2ESequenceSnapshot.OperationRelationDraft();
             relation.setCallerOperationExtUid(callerOperation);
@@ -561,11 +561,8 @@ public class StructurizrDynamicViewDecomposer {
             relation.setContext(call.pointer());
             snapshot.getOperationRelations().add(relation);
 
-            // узел дерева паузы: ребёнок того узла, который сейчас активная операция вызывающего.
-            // order считается среди детей этого узла: при повторе метода callOrder связи продолжает
-            // нумерацию по операции, а у второго узла дети нумеруются заново с нуля
-            StructurizrSequencePauseContext.Call parent = activeNodeByElement.get(call.callerId());
-            List<StructurizrSequencePauseContext.Call> siblings = parent == null ? roots : parent.calls();
+            // order в дереве паузы — с нуля среди детей узла; call_order связи — 1-based позиция
+            // среди детей этой же инвокации
             StructurizrSequencePauseContext.Call node = new StructurizrSequencePauseContext.Call(siblings.size(),
                     call.type(), call.name(), productUid, matchOf(call, match));
             siblings.add(node);

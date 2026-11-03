@@ -176,6 +176,7 @@ public class ScenarioDecomposer {
         Set<String> registeredInterfaces = new LinkedHashSet<>();
         Set<String> skippedOperations = new HashSet<>();
 
+        List<CallNode> rootCalls = new ArrayList<>();
         for (CallNode node : diagramRoots.get(entranceDiagramUid).children) {
 
             CallNode ctx = new CallNode();
@@ -186,8 +187,12 @@ public class ScenarioDecomposer {
                     operationArrayIndexByUid, interfaceArrayIndexById, operationDrafts, registeredInterfaces,
                     skippedOperations, snapshot, notices);
 
-            createRelations(ctx, snapshot);
+            rootCalls.addAll(ctx.children);
         }
+
+        CallNode rootCtx = new CallNode();
+        rootCtx.children = rootCalls;
+        createRelations(rootCtx, snapshot);
 
         dedupeOperationRelations(snapshot, notices);
 
@@ -285,7 +290,7 @@ public class ScenarioDecomposer {
     }
 
     void createRelations(CallNode node, E2ESequenceSnapshot snapshot) {
-        int callOrder = 0;
+        int callOrder = 1;
         for (CallNode child : node.children) {
 
             child.relation = new OperationRelationDraft();
@@ -309,7 +314,7 @@ public class ScenarioDecomposer {
         int idx = 0;
         for (OperationRelationDraft rel : snapshot.getOperationRelations()) {
             String key = rel.getCallerOperationExtUid() + "->" + rel.getCalleeOperationExtUid() + "@"
-                    + rel.getCallOrder();
+                    + rel.getCallOrder() + "#" + rel.getContext();
             if (seen.add(key)) {
                 deduped.add(rel);
             } else {
@@ -568,7 +573,6 @@ public class ScenarioDecomposer {
                                    Map<String, Integer> operationArrayIndexByUid, Map<Integer, Integer> interfaceArrayIndexById,
                                    Map<String, OperationDraft> operationDrafts, Set<String> registeredInterfaces,
                                    Set<String> skippedOperations, E2ESequenceSnapshot snapshot, List<ArtifactNotice> notices) {
-        int callOrder = 0;
         List<CallNode> nodes = new ArrayList<>();
 
         for (CallNode child : parent.children) {
