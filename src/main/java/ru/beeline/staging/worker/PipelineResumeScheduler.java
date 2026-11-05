@@ -88,9 +88,11 @@ public class PipelineResumeScheduler {
                 maxAutoRetries, PageRequest.of(0, CANDIDATE_BATCH_SIZE));
 
         for (PipelineRun run : retryable) {
-            log.info("Auto-retrying pipelineRunId={} (attempt {}/{})", run.getId(), run.getRetryCount() + 1, maxAutoRetries);
             try {
-                pipelineRunService.retryFailedRun(run.getId());
+                if (pipelineRunService.retryFailedRun(run.getId())) {
+                    log.info("Auto-retrying pipelineRunId={} (attempt {}/{})",
+                            run.getId(), run.getRetryCount() + 1, maxAutoRetries);
+                }
             } catch (Exception e) {
                 log.warn("Auto-retry failed to requeue pipelineRunId={}", run.getId(), e);
             }

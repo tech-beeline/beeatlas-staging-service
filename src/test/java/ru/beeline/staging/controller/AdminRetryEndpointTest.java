@@ -103,6 +103,7 @@ class AdminRetryEndpointTest {
         run.setArtifactType("usecase");
         run.setConfigurationId(5L);
         when(pipelineRunRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
+        when(pipelineRunService.retryFailedRun(RUN_ID)).thenReturn(true);
 
         mockMvc.perform(post("/admin/pipeline-runs/{runId}/retry", RUN_ID).accept(MediaType.APPLICATION_JSON))
                 .andExpect(status().isAccepted())
@@ -110,6 +111,25 @@ class AdminRetryEndpointTest {
 
         verify(pipelineRunService).retryFailedRun(RUN_ID);
         verify(pipelineExecutionService).submitArtifactChain(RUN_ID, "usecase", null);
+    }
+
+    @Test
+    @DisplayName("Retry failed, но по артефакту уже есть активный — 409, цепочку не стартуем")
+    void returnsConflictWhenActiveRunAlreadyExists() throws Exception {
+        PipelineRun run = new PipelineRun();
+        run.setId(RUN_ID);
+        run.setStatus("failed");
+        run.setArtifactUid("UC-001");
+        run.setArtifactType("usecase");
+        when(pipelineRunRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
+        when(pipelineRunService.retryFailedRun(RUN_ID)).thenReturn(false);
+
+        mockMvc.perform(post("/admin/pipeline-runs/{runId}/retry", RUN_ID).accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.artifactUid").value("UC-001"))
+                .andExpect(jsonPath("$.runId").value(RUN_ID));
+
+        verify(pipelineExecutionService, never()).submitArtifactChain(anyLong(), any(), any());
     }
 
     @ParameterizedTest

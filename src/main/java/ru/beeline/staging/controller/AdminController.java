@@ -102,7 +102,13 @@ public class AdminController {
         }
 
         String configCode = configCodeOf(run);
-        pipelineRunService.retryFailedRun(runId);
+        if (!pipelineRunService.retryFailedRun(runId)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
+                    "error", "Another active run already exists for this artifact",
+                    "runId", runId,
+                    "artifactUid", run.getArtifactUid(),
+                    "artifactType", run.getArtifactType()));
+        }
         pipelineExecutionService.submitArtifactChain(runId, run.getArtifactType(), configCode);
         log.info("Retried pipelineRunId={}", runId);
         return ResponseEntity.accepted().body(Map.of("retried", true));
@@ -149,7 +155,9 @@ public class AdminController {
         for (PipelineRun run : blocked) {
             String configCode = configCodeOf(run);
             try {
-                pipelineRunService.retryFailedRun(run.getId());
+                if (!pipelineRunService.retryFailedRun(run.getId())) {
+                    continue;
+                }
                 pipelineExecutionService.submitArtifactChain(run.getId(), run.getArtifactType(), configCode);
                 retried++;
             } catch (Exception e) {

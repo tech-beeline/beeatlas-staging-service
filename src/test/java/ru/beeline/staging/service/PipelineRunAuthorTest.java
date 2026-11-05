@@ -6,6 +6,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 import ru.beeline.staging.client.DocumentServiceClient;
 import ru.beeline.staging.client.SourceMetricClient;
 import ru.beeline.staging.domain.Configuration;
@@ -50,9 +53,11 @@ class PipelineRunAuthorTest {
         ConfigurationRepository configurationRepository = mock(ConfigurationRepository.class);
         DocumentServiceClient documentServiceClient = mock(DocumentServiceClient.class);
         PipelineExecutionService pipelineExecutionService = mock(PipelineExecutionService.class);
+        PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
+        when(txManager.getTransaction(any(TransactionDefinition.class))).thenReturn(mock(TransactionStatus.class));
         importService = new PipelineRunImportService(pipelineRunRepository, dataTypeRepository,
                 sourceSystemRepository, configurationRepository, documentServiceClient, pipelineExecutionService,
-                mock(SourceMetricClient.class));
+                mock(SourceMetricClient.class), txManager);
 
         when(configurationRepository.findByArtifactTypeAndIsActiveTrue(anyString()))
                 .thenReturn(List.of(manualConfiguration()));
@@ -65,6 +70,11 @@ class PipelineRunAuthorTest {
             run.setId(77L);
             return run;
         });
+        when(pipelineRunRepository.saveAndFlush(any(PipelineRun.class))).thenAnswer(invocation -> {
+            PipelineRun run = invocation.getArgument(0);
+            run.setId(77L);
+            return run;
+        });
     }
 
     @Test
@@ -72,7 +82,7 @@ class PipelineRunAuthorTest {
     void storesTheCallerAsTheAuthorOfTheRun() {
         importService.createImportRun(plantUmlRequest(), 434318);
 
-        assertThat(savedRun().getCreatedByUserId()).isEqualTo(434318);
+        assertThat(savedImportRun().getCreatedByUserId()).isEqualTo(434318);
     }
 
     @Test
@@ -80,7 +90,7 @@ class PipelineRunAuthorTest {
     void createsTheRunWithoutAnAuthorWhenTheHeaderIsAbsent() {
         importService.createImportRun(plantUmlRequest(), null);
 
-        assertThat(savedRun().getCreatedByUserId()).isNull();
+        assertThat(savedImportRun().getCreatedByUserId()).isNull();
     }
 
     @Test
@@ -96,7 +106,7 @@ class PipelineRunAuthorTest {
         request.setSupersedesRunId(12L);
         importService.createImportRun(request, null);
 
-        assertThat(savedRun().getCreatedByUserId()).isEqualTo(999);
+        assertThat(savedImportRun().getCreatedByUserId()).isEqualTo(999);
     }
 
     @Test
@@ -131,6 +141,12 @@ class PipelineRunAuthorTest {
     private PipelineRun savedRun() {
         ArgumentCaptor<PipelineRun> captor = ArgumentCaptor.forClass(PipelineRun.class);
         verify(pipelineRunRepository).save(captor.capture());
+        return captor.getValue();
+    }
+
+    private PipelineRun savedImportRun() {
+        ArgumentCaptor<PipelineRun> captor = ArgumentCaptor.forClass(PipelineRun.class);
+        verify(pipelineRunRepository).saveAndFlush(captor.capture());
         return captor.getValue();
     }
 

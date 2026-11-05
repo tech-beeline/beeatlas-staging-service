@@ -4,7 +4,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 import ru.beeline.staging.client.DocumentServiceClient;
 import ru.beeline.staging.client.SourceMetricClient;
 import ru.beeline.staging.domain.Configuration;
@@ -54,6 +58,7 @@ class PipelineRunImportServiceTest {
     private DocumentServiceClient documentServiceClient;
     private PipelineExecutionService pipelineExecutionService;
     private SourceMetricClient sourceMetricClient;
+    private PlatformTransactionManager stagingTransactionManager;
     private PipelineRunImportService service;
 
     @BeforeEach
@@ -65,8 +70,12 @@ class PipelineRunImportServiceTest {
         documentServiceClient = mock(DocumentServiceClient.class);
         pipelineExecutionService = mock(PipelineExecutionService.class);
         sourceMetricClient = mock(SourceMetricClient.class);
+        stagingTransactionManager = mock(PlatformTransactionManager.class);
+        TransactionStatus txStatus = mock(TransactionStatus.class);
+        when(stagingTransactionManager.getTransaction(any(TransactionDefinition.class))).thenReturn(txStatus);
         service = new PipelineRunImportService(pipelineRunRepository, dataTypeRepository, sourceSystemRepository,
-                configurationRepository, documentServiceClient, pipelineExecutionService, sourceMetricClient);
+                configurationRepository, documentServiceClient, pipelineExecutionService, sourceMetricClient,
+                stagingTransactionManager);
         ReflectionTestUtils.setField(service, "maxActiveManualRunsPerUser", 3);
 
         when(configurationRepository.findByArtifactTypeAndIsActiveTrue(anyString()))
@@ -75,7 +84,7 @@ class PipelineRunImportServiceTest {
         when(sourceSystemRepository.findByCode(anyString())).thenReturn(Optional.of(sourceSystem()));
         when(pipelineRunRepository.findFirstByArtifactUidAndArtifactTypeAndStatusNotInOrderByStartedAtDesc(
                 anyString(), anyString(), anyList())).thenReturn(Optional.empty());
-        when(pipelineRunRepository.save(any(PipelineRun.class))).thenAnswer(invocation -> {
+        when(pipelineRunRepository.saveAndFlush(any(PipelineRun.class))).thenAnswer(invocation -> {
             PipelineRun run = invocation.getArgument(0);
             run.setId(77L);
             return run;
@@ -200,6 +209,29 @@ class PipelineRunImportServiceTest {
     }
 
     @Test
+    @DisplayName("Гонка двух INSERT по одному артефакту — unique index → 409 с activeRunId победителя")
+    void mapsUniqueViolationToActiveRunConflict() {
+        PipelineRun winner = new PipelineRun();
+        winner.setId(42L);
+        when(pipelineRunRepository.findFirstByArtifactUidAndArtifactTypeAndStatusNotInOrderByStartedAtDesc(
+                eq(UID), eq(E2E_PLANTUML), anyList()))
+                .thenReturn(Optional.empty(), Optional.of(winner));
+        when(pipelineRunRepository.saveAndFlush(any(PipelineRun.class))).thenThrow(
+                new DataIntegrityViolationException(
+                        "duplicate",
+                        new RuntimeException(
+                                "ERROR: duplicate key value violates unique constraint "
+                                        + "\"idx_pipeline_runs_one_active_per_artifact\"")));
+
+        assertThatThrownBy(() -> service.createImportRun(request("""
+                {"name": "N", "plantUml": "@startuml\\n@enduml"}"""), null))
+                .isInstanceOf(ActivePipelineRunException.class)
+                .extracting(e -> ((ActivePipelineRunException) e).getActiveRunId())
+                .isEqualTo(42L);
+        verify(pipelineExecutionService, never()).submitArtifactChain(anyLong(), anyString(), anyString());
+    }
+
+    @Test
     @DisplayName("supersedesRunId отменяет активный запуск и пропускает новый")
     void cancelsSupersededRun() {
         PipelineRun previous = new PipelineRun();
@@ -278,7 +310,7 @@ class PipelineRunImportServiceTest {
         assertThatThrownBy(() -> service.createImportRun(structurizrRequest("{\"docId\": 42}"), null))
                 .isInstanceOf(PipelineRunNotFoundException.class)
                 .hasMessage("Документ не найден в document-service: docId=42");
-        verify(pipelineRunRepository, never()).save(any(PipelineRun.class));
+        verify(pipelineRunRepository, never()).saveAndFlush(any(PipelineRun.class));
         verify(pipelineExecutionService, never()).submitArtifactChain(anyLong(), anyString(), anyString());
     }
 
@@ -298,7 +330,7 @@ class PipelineRunImportServiceTest {
                 "{\"docId\": 42, \"plantUml\": \"@startuml\"}"), null))
                 .isInstanceOf(PipelineRunBadRequestException.class)
                 .hasMessageContaining("plantUml");
-        verify(pipelineRunRepository, never()).save(any(PipelineRun.class));
+        verify(pipelineRunRepository, never()).saveAndFlush(any(PipelineRun.class));
         verify(documentServiceClient, never()).fetchContent(anyLong());
     }
 
@@ -430,7 +462,7 @@ class PipelineRunImportServiceTest {
 
     private PipelineRun savedRun() {
         org.mockito.ArgumentCaptor<PipelineRun> captor = org.mockito.ArgumentCaptor.forClass(PipelineRun.class);
-        verify(pipelineRunRepository).save(captor.capture());
+        verify(pipelineRunRepository).saveAndFlush(captor.capture());
         return captor.getValue();
     }
 
