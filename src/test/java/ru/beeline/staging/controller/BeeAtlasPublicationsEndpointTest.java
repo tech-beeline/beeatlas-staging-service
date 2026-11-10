@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import ru.beeline.staging.domain.BeeAtlasPublicationLog;
+import ru.beeline.staging.service.BeeAtlasMergeService;
 import ru.beeline.staging.service.BeeAtlasPublicationLogService;
 
 import java.time.LocalDateTime;
@@ -33,7 +34,8 @@ class BeeAtlasPublicationsEndpointTest {
     @BeforeEach
     void setUp() {
         publicationLogService = mock(BeeAtlasPublicationLogService.class);
-        mockMvc = MockMvcBuilders.standaloneSetup(new BeeAtlasPublicationsController(publicationLogService))
+        mockMvc = MockMvcBuilders.standaloneSetup(
+                        new BeeAtlasPublicationsController(publicationLogService, mock(BeeAtlasMergeService.class)))
                 .build();
     }
 

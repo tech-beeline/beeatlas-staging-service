@@ -9,10 +9,13 @@ import ru.beeline.staging.client.ArchitectureProductsClient;
 import ru.beeline.staging.client.ArchitectureProductsClient.FdmProductsClientException;
 import ru.beeline.staging.client.ArchitectureProductsClient.RelationsPublishResult;
 import ru.beeline.staging.client.CapabilityServiceClient;
+import ru.beeline.staging.domain.BeeAtlasPublicationLog;
+import ru.beeline.staging.domain.PipelineRun;
 import ru.beeline.staging.domain.RawDataRef;
 import ru.beeline.staging.repository.PipelineRunRepository;
 import ru.beeline.staging.repository.RawDataRefRepository;
 import ru.beeline.staging.service.ArtifactNoticeService;
+import ru.beeline.staging.service.BeeAtlasPublicationLogService;
 import ru.beeline.staging.service.RunBranchResolver;
 
 import java.util.List;
@@ -28,6 +31,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class StructurizrArchitecturePublisherTest {
@@ -38,27 +42,39 @@ class StructurizrArchitecturePublisherTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private RawDataRefRepository rawDataRefRepository;
+    private PipelineRunRepository pipelineRunRepository;
     private RunBranchResolver runBranchResolver;
     private ArchitectureProductsClient productsClient;
     private CapabilityServiceClient capabilityClient;
     private ArtifactNoticeService noticeService;
+    private BeeAtlasPublicationLogService publicationLogService;
     private StructurizrArchitecturePublisher publisher;
 
     @BeforeEach
     void setUp() {
         rawDataRefRepository = mock(RawDataRefRepository.class);
-        PipelineRunRepository pipelineRunRepository = mock(PipelineRunRepository.class);
+        pipelineRunRepository = mock(PipelineRunRepository.class);
         runBranchResolver = mock(RunBranchResolver.class);
         productsClient = mock(ArchitectureProductsClient.class);
         capabilityClient = mock(CapabilityServiceClient.class);
         noticeService = mock(ArtifactNoticeService.class);
+        publicationLogService = mock(BeeAtlasPublicationLogService.class);
         publisher = new StructurizrArchitecturePublisher(rawDataRefRepository, pipelineRunRepository,
-                runBranchResolver, productsClient, capabilityClient, noticeService, objectMapper);
+                runBranchResolver, productsClient, capabilityClient, noticeService, publicationLogService,
+                objectMapper);
 
-        when(pipelineRunRepository.findById(RUN_ID)).thenReturn(Optional.empty());
+        PipelineRun run = new PipelineRun();
+        run.setId(RUN_ID);
+        run.setCreatedByUserId(17);
+        when(pipelineRunRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
         when(runBranchResolver.resolve(RUN_ID)).thenReturn("design");
         when(productsClient.putProductRelations(anyString(), anyString(), any()))
                 .thenReturn(new RelationsPublishResult(200, null));
+        when(publicationLogService.insert(any())).thenAnswer(invocation -> {
+            BeeAtlasPublicationLog entry = invocation.getArgument(0);
+            entry.setId(10L);
+            return entry;
+        });
     }
 
     private void givenSnapshot(String snapshotJson) {
@@ -146,7 +162,7 @@ class StructurizrArchitecturePublisherTest {
     }
 
     @Test
-    @DisplayName("207 не роняет publisher и не отменяет PUT технических возможностей")
+    @DisplayName("207 не роняет publisher, пишет журнал и не отменяет PUT технических возможностей")
     void multiStatusKeepsPublishing() throws Exception {
         givenSnapshot(FULL_SNAPSHOT);
         when(productsClient.putProductRelations(anyString(), anyString(), any()))
@@ -162,6 +178,48 @@ class StructurizrArchitecturePublisherTest {
                 org.mockito.ArgumentMatchers.argThat(notice ->
                         StructurizrArchitecturePublisher.NOTICE_PUBLISH_PARTIAL.equals(notice.code())
                                 && "warning".equals(notice.level())));
+        verify(publicationLogService).insert(any());
+    }
+
+    @Test
+    @DisplayName("Успешный пайплайн пишет строку журнала: пустой sourceBranch, ветка прогона, автор прогона")
+    void pipelineSuccessWritesJournalRow() throws Exception {
+        givenSnapshot(FULL_SNAPSHOT);
+        when(runBranchResolver.resolve(RUN_ID)).thenReturn("develop");
+
+        publisher.publish("MAPIC", "structurizr-architecture", RAW_DATA_REF_ID, RUN_ID);
+
+        ArgumentCaptor<BeeAtlasPublicationLog> entry = ArgumentCaptor.forClass(BeeAtlasPublicationLog.class);
+        verify(publicationLogService).insert(entry.capture());
+        assertThat(entry.getValue().getPipelineRunId()).isEqualTo(RUN_ID);
+        assertThat(entry.getValue().getArtifactType()).isEqualTo("structurizr-architecture");
+        assertThat(entry.getValue().getArtifactUid()).isEqualTo("MAPIC");
+        assertThat(entry.getValue().getSourceBranch()).isNull();
+        assertThat(entry.getValue().getTargetBranch()).isEqualTo("develop");
+        assertThat(entry.getValue().getCreatedByUserId()).isEqualTo(17);
+        assertThat(entry.getValue().getRawDataRefId()).isEqualTo(RAW_DATA_REF_ID);
+        assertThat(entry.getValue().getPublishedAt()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("Общая публикация мерджа пишет sourceBranch/targetBranch и не создаёт новый run")
+    void commonPublishWritesMergeBranches() throws Exception {
+        givenSnapshot(FULL_SNAPSHOT);
+
+        StructurizrArchitecturePublisher.ArchitecturePublishResult result = publisher.publishToBranch(
+                RAW_DATA_REF_ID, RUN_ID, "main", "develop", 24);
+
+        verify(productsClient).putProductRelations(eq("MAPIC"), eq("main"), any());
+        ArgumentCaptor<BeeAtlasPublicationLog> entry = ArgumentCaptor.forClass(BeeAtlasPublicationLog.class);
+        verify(publicationLogService).insert(entry.capture());
+        assertThat(entry.getValue().getSourceBranch()).isEqualTo("develop");
+        assertThat(entry.getValue().getTargetBranch()).isEqualTo("main");
+        assertThat(entry.getValue().getPipelineRunId()).isEqualTo(RUN_ID);
+        assertThat(entry.getValue().getRawDataRefId()).isEqualTo(RAW_DATA_REF_ID);
+        assertThat(entry.getValue().getCreatedByUserId()).isEqualTo(24);
+        assertThat(result.journalEntry().getId()).isEqualTo(10L);
+        assertThat(result.summary().get("published")).isEqualTo(true);
+        verify(pipelineRunRepository, never()).save(any());
     }
 
     @Test
@@ -181,7 +239,7 @@ class StructurizrArchitecturePublisherTest {
     }
 
     @Test
-    @DisplayName("4xx на PUT relations роняет стадию до вызовов capability и технологий")
+    @DisplayName("4xx на PUT relations роняет стадию и не пишет журнал")
     void clientErrorStopsBeforeCapabilities() {
         givenSnapshot(FULL_SNAPSHOT);
         when(productsClient.putProductRelations(anyString(), anyString(), any()))
@@ -196,6 +254,7 @@ class StructurizrArchitecturePublisherTest {
                 org.mockito.ArgumentMatchers.argThat(notice ->
                         StructurizrArchitecturePublisher.NOTICE_PUBLISH_FAILED.equals(notice.code())
                                 && "error".equals(notice.level())));
+        verifyNoInteractions(publicationLogService);
     }
 
     @Test

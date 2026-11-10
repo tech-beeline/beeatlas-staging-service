@@ -55,4 +55,16 @@ class BeeAtlasPublicationLogServiceTest {
         verify(repository).findByArtifactTypeAndArtifactUidOrderByPublishedAtAscIdAsc(
                 "structurizr-architecture", "MAPIC");
     }
+
+    @Test
+    @DisplayName("findLatestInBranch делегирует в repository")
+    void findLatestInBranchDelegatesToRepository() {
+        BeeAtlasPublicationLog row = new BeeAtlasPublicationLog();
+        when(repository.findLatestInBranch("structurizr-architecture", "MAPIC", "develop"))
+                .thenReturn(java.util.Optional.of(row));
+
+        assertThat(service.findLatestInBranch("structurizr-architecture", "MAPIC", "develop"))
+                .contains(row);
+        verify(repository).findLatestInBranch("structurizr-architecture", "MAPIC", "develop");
+    }
 }

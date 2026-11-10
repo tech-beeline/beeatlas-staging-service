@@ -13,6 +13,7 @@ import ru.beeline.staging.client.ArchitectureProductsClient;
 import ru.beeline.staging.client.ArchitectureProductsClient.FdmProductsClientException;
 import ru.beeline.staging.client.ArchitectureProductsClient.RelationsPublishResult;
 import ru.beeline.staging.client.CapabilityServiceClient;
+import ru.beeline.staging.domain.BeeAtlasPublicationLog;
 import ru.beeline.staging.domain.PipelineRun;
 import ru.beeline.staging.domain.RawDataRef;
 import ru.beeline.staging.dto.notice.ArtifactNotice;
@@ -20,8 +21,10 @@ import ru.beeline.staging.pipeline.transformer.StructurizrArchitectureSnapshot;
 import ru.beeline.staging.repository.PipelineRunRepository;
 import ru.beeline.staging.repository.RawDataRefRepository;
 import ru.beeline.staging.service.ArtifactNoticeService;
+import ru.beeline.staging.service.BeeAtlasPublicationLogService;
 import ru.beeline.staging.service.RunBranchResolver;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,6 +41,7 @@ import java.util.NoSuchElementException;
 public class StructurizrArchitecturePublisher implements ArtifactPublisher {
 
     public static final String MODULE_CODE = "structurizr-architecture-publisher";
+    public static final String ARTIFACT_TYPE = "structurizr-architecture";
 
     static final String NOTICE_PUBLISH_PARTIAL = "publish.partial";
     static final String NOTICE_PUBLISH_FAILED = "publish.failed";
@@ -48,6 +52,7 @@ public class StructurizrArchitecturePublisher implements ArtifactPublisher {
     private final ArchitectureProductsClient architectureProductsClient;
     private final CapabilityServiceClient capabilityServiceClient;
     private final ArtifactNoticeService artifactNoticeService;
+    private final BeeAtlasPublicationLogService publicationLogService;
     private final ObjectMapper objectMapper;
 
     @Override
@@ -59,34 +64,47 @@ public class StructurizrArchitecturePublisher implements ArtifactPublisher {
     @Override
     public Map<String, Object> publish(String artifactUid, String artifactType, long rawDataRefId, Long runId)
             throws Exception {
+        Integer createdByUserId = pipelineRunRepository.findById(runId)
+                .map(PipelineRun::getCreatedByUserId)
+                .orElse(null);
+        return publishToBranch(rawDataRefId, runId, runBranchResolver.resolve(runId), null, createdByUserId)
+                .summary();
+    }
+
+    /**
+     * Общая публикация снимка в переданную ветку. После успеха трёх вызовов пишет строку журнала.
+     */
+    public ArchitecturePublishResult publishToBranch(
+            long rawDataRefId,
+            Long runId,
+            String targetBranch,
+            String sourceBranch,
+            Integer createdByUserId) throws Exception {
         RawDataRef ref = rawDataRefRepository.findById(rawDataRefId)
                 .orElseThrow(() -> new NoSuchElementException("RawDataRef not found: " + rawDataRefId));
         String snapshotJson = ref.getCanonicalSnapshotJson();
         if (snapshotJson == null || snapshotJson.isBlank()) {
-            throw new IllegalStateException("No canonicalSnapshotJson present for uid=" + artifactUid
-                    + ", rawDataRefId=" + rawDataRefId + " — nothing to publish");
+            throw new IllegalStateException("No canonicalSnapshotJson present for rawDataRefId=" + rawDataRefId
+                    + " — nothing to publish");
         }
         StructurizrArchitectureSnapshot snapshot =
                 objectMapper.readValue(snapshotJson, StructurizrArchitectureSnapshot.class);
         String productCode = snapshot.getProduct().getUid();
-        String branch = runBranchResolver.resolve(runId);
         Long docId = docIdOf(runId);
 
-        // 1. Дерево контейнеров ветки. Тело [] — штатная очистка контейнеров этой ветки.
         List<Map<String, Object>> relationsBody = relationsBodyOf(snapshot);
         RelationsPublishResult relationsResult;
         try {
-            relationsResult = architectureProductsClient.putProductRelations(productCode, branch, relationsBody);
+            relationsResult = architectureProductsClient.putProductRelations(productCode, targetBranch, relationsBody);
         } catch (FdmProductsClientException e) {
-            recordPublishFailed(artifactUid, rawDataRefId, runId, branch, docId, e, Map.of("call", "relations"));
+            recordPublishFailed(productCode, rawDataRefId, runId, targetBranch, docId, e, Map.of("call", "relations"));
             throw e;
         }
         boolean partial = relationsResult.statusCode() == 207;
         if (partial) {
-            recordPartial(artifactUid, rawDataRefId, runId, branch, docId, relationsResult.body());
+            recordPartial(productCode, rawDataRefId, runId, targetBranch, docId, relationsResult.body());
         }
 
-        // 2. Технические возможности — после успешного PUT relations, включая 207.
         int capabilitiesPublished = 0;
         for (StructurizrArchitectureSnapshot.CapabilityDraft capability : snapshot.getCapabilities()) {
             String code = productCode + "." + capability.getCode();
@@ -94,27 +112,30 @@ public class StructurizrArchitecturePublisher implements ArtifactPublisher {
                 capabilityServiceClient.putTechCapability(techCapabilityBodyOf(capability, code, productCode));
                 capabilitiesPublished++;
             } catch (Exception e) {
-                recordPublishFailed(artifactUid, rawDataRefId, runId, branch, docId, e,
+                recordPublishFailed(productCode, rawDataRefId, runId, targetBranch, docId, e,
                         Map.of("call", "tech-capability", "techCapabilityCode", code));
                 throw e;
             }
         }
 
-        // 3. Связи с технологиями — после всех ТС. Этот POST только добавляет, пропавшие связи не снимаются.
         int technologiesPublished = 0;
         for (StructurizrArchitectureSnapshot.TechnologyDraft technology : snapshot.getTechnologies()) {
             try {
                 architectureProductsClient.postProductTechRelation(technology.getId(), productCode);
                 technologiesPublished++;
             } catch (Exception e) {
-                recordPublishFailed(artifactUid, rawDataRefId, runId, branch, docId, e,
+                recordPublishFailed(productCode, rawDataRefId, runId, targetBranch, docId, e,
                         Map.of("call", "product-tech-relation", "techId", technology.getId()));
                 throw e;
             }
         }
 
+        LocalDateTime publishedAt = LocalDateTime.now();
+        BeeAtlasPublicationLog journalEntry = writeJournal(
+                runId, productCode, sourceBranch, targetBranch, createdByUserId, publishedAt, rawDataRefId);
+
         log.info("Published architecture uid={} branch={}: relationsStatus={} containers={} techCapabilities={} technologies={}",
-                artifactUid, branch, relationsResult.statusCode(), relationsBody.size(),
+                productCode, targetBranch, relationsResult.statusCode(), relationsBody.size(),
                 capabilitiesPublished, technologiesPublished);
 
         Map<String, Object> summary = new LinkedHashMap<>();
@@ -126,7 +147,31 @@ public class StructurizrArchitecturePublisher implements ArtifactPublisher {
         if (partial) {
             summary.put("reason", "207 Multi-Status");
         }
-        return summary;
+        return new ArchitecturePublishResult(summary, journalEntry);
+    }
+
+    private BeeAtlasPublicationLog writeJournal(
+            Long runId,
+            String productCode,
+            String sourceBranch,
+            String targetBranch,
+            Integer createdByUserId,
+            LocalDateTime publishedAt,
+            long rawDataRefId) {
+        BeeAtlasPublicationLog entry = new BeeAtlasPublicationLog();
+        entry.setPipelineRunId(runId);
+        entry.setArtifactType(ARTIFACT_TYPE);
+        entry.setArtifactUid(productCode);
+        entry.setSourceBranch(blankToNull(sourceBranch));
+        entry.setTargetBranch(targetBranch);
+        entry.setCreatedByUserId(createdByUserId);
+        entry.setPublishedAt(publishedAt);
+        entry.setRawDataRefId(rawDataRefId);
+        return publicationLogService.insert(entry);
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
     }
 
     // ---------------------------------------------------------------- тело PUT relations
@@ -198,7 +243,6 @@ public class StructurizrArchitecturePublisher implements ArtifactPublisher {
 
     private Map<String, Object> techCapabilityBodyOf(StructurizrArchitectureSnapshot.CapabilityDraft capability,
             String code, String productCode) {
-        // version, goalFrom и goalTo в этот PUT не входят: publish_capabilities их не передаёт
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("code", code);
         body.put("name", capability.getName());
@@ -270,4 +314,6 @@ public class StructurizrArchitecturePublisher implements ArtifactPublisher {
                 rawDataRefId, "product", artifactUid, null, message, detailsJson, null, null, artifactUid, null);
         artifactNoticeService.saveNoticeInNewTransaction(rawDataRefId, notice);
     }
+
+    public record ArchitecturePublishResult(Map<String, Object> summary, BeeAtlasPublicationLog journalEntry) {}
 }
