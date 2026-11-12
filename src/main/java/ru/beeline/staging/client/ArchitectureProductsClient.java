@@ -20,6 +20,7 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
@@ -65,13 +66,13 @@ public class ArchitectureProductsClient {
      * 200 и 207 возвращаются вызывающему; 4xx пробрасывается сразу, 5xx и обрыв соединения повторяются.
      */
     public RelationsPublishResult putProductRelations(String productCode, String branch, Object containers) {
-        String url = UriComponentsBuilder.fromHttpUrl(baseUrl)
+        URI url = UriComponentsBuilder.fromHttpUrl(baseUrl)
                 .path("/api/v1/product/{code}/relations")
                 .queryParam("branch", branch)
                 .queryParam("source", "pipeline")
                 .encode(StandardCharsets.UTF_8)
                 .buildAndExpand(productCode)
-                .toUriString();
+                .toUri();
         return execute("PUT relations product=" + productCode, () -> {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
