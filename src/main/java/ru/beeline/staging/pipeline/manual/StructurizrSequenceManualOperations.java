@@ -13,7 +13,8 @@ import ru.beeline.staging.repository.PipelineRunRepository;
 
 /**
  * SFDM-4236: после saver прогон structurizr-sequence встаёт на паузу, как e2e-plantuml. apply продолжает
- * publisher, decline завершает прогон без публикации.
+ * publisher, decline завершает прогон без публикации. Если dynamic view у продукта нет — пауза не нужна,
+ * прогон идёт к publisher и завершается без публикации.
  *
  * <p>SFDM-4268: контекст паузы — alias, branch, docId и все sequence прогона с деревом вызовов; в каждом узле
  * match метода с архитектурной операцией. Его пишет transformer в draft_json, здесь он только читается.
@@ -45,5 +46,19 @@ public class StructurizrSequenceManualOperations extends ApplyOrDeclineManualOpe
             return null;
         }
         return super.pauseContext(runId);
+    }
+
+    /**
+     * Без dynamic view нет сценариев для подтверждения — пауза не нужна, прогон идёт к publisher
+     * и завершается без публикации в fdm-products.
+     */
+    @Override
+    public boolean pauseRequired(Long runId) {
+        JsonNode context = pauseContext(runId);
+        if (context == null || !context.isObject()) {
+            return false;
+        }
+        JsonNode sequences = context.get("sequences");
+        return sequences != null && sequences.isArray() && !sequences.isEmpty();
     }
 }

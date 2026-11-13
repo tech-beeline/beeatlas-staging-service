@@ -156,9 +156,9 @@ public class StructurizrDynamicViewDecomposer {
         }
 
         if (snapshot.getScenarios().isEmpty()) {
-            notices.add(notice(NO_SCENARIOS, "error", Map.of("artifactUid", artifactUid,
+            notices.add(notice(NO_SCENARIOS, "warning", Map.of("artifactUid", artifactUid,
                     "reason", "Нет ни одной dynamic view системы " + cmdb + " с ключом")));
-            return new Result(null, notices, null);
+            return new Result(snapshot, notices, null);
         }
         return new Result(snapshot, notices,
                 new StructurizrSequencePauseContext(artifactUid, branch, docId, sequences));

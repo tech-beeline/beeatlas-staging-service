@@ -25,7 +25,7 @@ import java.util.Set;
 /**
  * Проверки workspace Structurizr перед разбором dynamic view в модель e2e (SFDM-4236): model и views,
  * workspace_cmdb, совпадение workspace_cmdb с artifactUid прогона и наличие dynamic view целевой системы.
- * Без dynamic view целевой системы прогон останавливается здесь, saver с пустым списком сценариев не вызывается.
+ * Нет dynamic view целевой системы — warning, прогон не падает и корректно завершается без публикации.
  */
 @Slf4j
 @Component
@@ -48,8 +48,8 @@ public class StructurizrSequenceValidator implements ArtifactValidator {
 
     @Override
     public String description() {
-        return "Validates a Structurizr workspace: model, views, workspace_cmdb equal to the run artifactUid "
-                + "and at least one dynamic view of the target software system";
+        return "Validates a Structurizr workspace: model, views, workspace_cmdb equal to the run artifactUid; "
+                + "missing dynamic views of the target system are a warning, not a hard failure";
     }
 
     @Override
@@ -125,9 +125,11 @@ public class StructurizrSequenceValidator implements ArtifactValidator {
         }
 
         if (targetViews == 0) {
-            notices.add(error(NO_DYNAMIC_VIEWS, "No dynamic view of the target software system", "/views/dynamicViews",
-                    Map.of("reason", "В views.dynamicViews нет диаграмм системы " + cmdb)));
-            log.info("structurizr-sequence: no dynamic views of {} for uid={}", cmdb, artifactUid);
+            notices.add(warning(NO_DYNAMIC_VIEWS, "No dynamic view of the target software system",
+                    Map.of("reason", "В views.dynamicViews нет диаграмм системы " + cmdb,
+                            "pointer", "/views/dynamicViews")));
+            log.info("structurizr-sequence: no dynamic views of {} for uid={} — прогон продолжится без сценариев",
+                    cmdb, artifactUid);
             return ValidateResult.of(notices);
         }
 

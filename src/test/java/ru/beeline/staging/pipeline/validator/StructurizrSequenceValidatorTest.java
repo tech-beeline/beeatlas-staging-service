@@ -40,13 +40,15 @@ class StructurizrSequenceValidatorTest {
     }
 
     @Test
-    @DisplayName("Нет dynamic view целевой системы — ошибка валидации, прогон дальше не идёт")
-    void rejectsWorkspaceWithoutTargetDynamicViews() throws Exception {
+    @DisplayName("Нет dynamic view целевой системы — warning, прогон не падает")
+    void warnsWhenWorkspaceHasNoTargetDynamicViews() throws Exception {
         ValidateResult result = validator.validate("CHECKOUT", WORKSPACE.formatted("""
                 {"key": "other", "elementId": "9", "relationships": []}"""), StageContext.empty());
 
-        assertThat(result.notices()).extracting(ArtifactNotice::code)
-                .containsExactly(StructurizrSequenceValidator.NO_DYNAMIC_VIEWS);
+        assertThat(result.notices()).filteredOn(n -> "error".equals(n.level())).isEmpty();
+        assertThat(result.notices()).extracting(ArtifactNotice::code, ArtifactNotice::level)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(
+                        StructurizrSequenceValidator.NO_DYNAMIC_VIEWS, "warning"));
     }
 
     @Test

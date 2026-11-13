@@ -64,14 +64,15 @@ public class E2ECanonicalSaver implements ArtifactSaver {
 
     /**
      * structurizr-sequence (SFDM-4236): снимок прогона — список сценариев, по одному на dynamic view.
-     * Каждый сохраняется тем же E2eCanonicalSnapshotSaver, что и e2e; пустой список сюда не доходит —
-     * его останавливают validator и transformer.
+     * Каждый сохраняется тем же E2eCanonicalSnapshotSaver, что у e2e. Пустой список — нечего сохранять,
+     * прогон завершится без публикации.
      */
     private E2eCanonicalSnapshotSaver.SaveStats saveStructurizrScenarios(String artifactUid, String artifactType,
             long rawDataRefId, Long runId, String canonicalSnapshotJson) throws Exception {
         StructurizrE2eSnapshot snapshot = objectMapper.readValue(canonicalSnapshotJson, StructurizrE2eSnapshot.class);
         if (snapshot == null || snapshot.getScenarios().isEmpty()) {
-            throw new IllegalStateException("Structurizr snapshot for uid=" + artifactUid + " has no e2e scenarios");
+            log.info("Structurizr snapshot for uid={} has no e2e scenarios — сохранение пропущено", artifactUid);
+            return new E2eCanonicalSnapshotSaver.SaveStats();
         }
         return e2eCanonicalSnapshotSaver.saveSnapshots(snapshot.getScenarios(), rawDataRefId, runId,
                 artifactUid, artifactType);

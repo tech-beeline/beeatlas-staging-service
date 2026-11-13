@@ -67,8 +67,8 @@ class StructurizrSequenceManualOperationsTest {
     }
 
     @Test
-    @DisplayName("После saver прогон всегда встаёт на паузу, контекст паузы — JSON прогона")
-    void alwaysPausesWithRunDraftAsContext() {
+    @DisplayName("После saver при наличии sequences прогон встаёт на паузу, контекст — JSON прогона")
+    void pausesWithRunDraftAsContextWhenSequencesExist() {
         assertThat(manualOperations.reviewable(TYPE, RUN_ID)).isTrue();
         assertThat(manualOperations.pauseContext(TYPE, RUN_ID).path("alias").asText()).isEqualTo("CHECKOUT");
         assertThat(manualOperations.pauseContext(TYPE, RUN_ID).path("docId").asLong()).isEqualTo(42L);
@@ -110,15 +110,24 @@ class StructurizrSequenceManualOperationsTest {
     }
 
     @Test
-    @DisplayName("SFDM-4268: пустой или битый draft_json — result = null, пауза не снимается")
+    @DisplayName("Пустой или битый draft_json — result = null, пауза не нужна")
     void emptyOrBrokenDraftGivesNull() {
         run.setDraftJson("  ");
         assertThat(manualOperations.pauseContext(TYPE, RUN_ID)).isNull();
-        assertThat(manualOperations.reviewable(TYPE, RUN_ID)).isTrue();
+        assertThat(manualOperations.reviewable(TYPE, RUN_ID)).isFalse();
 
         run.setDraftJson("{not json");
         assertThat(manualOperations.pauseContext(TYPE, RUN_ID)).isNull();
-        assertThat(manualOperations.reviewable(TYPE, RUN_ID)).isTrue();
+        assertThat(manualOperations.reviewable(TYPE, RUN_ID)).isFalse();
+    }
+
+    @Test
+    @DisplayName("Нет sequences в draft — пауза не нужна, прогон завершится без публикации")
+    void emptySequencesDoNotRequirePause() {
+        run.setDraftJson("{\"alias\":\"CHECKOUT\",\"branch\":\"main\",\"docId\":42,\"sequences\":[]}");
+
+        assertThat(manualOperations.pauseContext(TYPE, RUN_ID).path("sequences")).isEmpty();
+        assertThat(manualOperations.reviewable(TYPE, RUN_ID)).isFalse();
     }
 
     @Test

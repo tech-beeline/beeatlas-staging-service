@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -62,12 +61,13 @@ class E2ECanonicalSaverTest {
     }
 
     @Test
-    @DisplayName("Пустой список сценариев до E2eCanonicalSnapshotSaver не доходит")
-    void neverSavesEmptyScenarioList() throws Exception {
+    @DisplayName("Пустой список сценариев — сохранение пропускается, прогон не падает")
+    void skipsEmptyScenarioListWithoutFailing() throws Exception {
         String empty = objectMapper.writeValueAsString(new StructurizrE2eSnapshot());
 
-        assertThatThrownBy(() -> saver.save("CHECKOUT", "structurizr-sequence", REF_ID, RUN_ID, empty))
-                .isInstanceOf(IllegalStateException.class);
+        var result = saver.save("CHECKOUT", "structurizr-sequence", REF_ID, RUN_ID, empty);
+
+        assertThat(result.summary()).containsEntry("batchId", -1L);
         verify(snapshotSaver, never()).saveSnapshots(any(), anyLong(), any(), anyString(), anyString());
     }
 
