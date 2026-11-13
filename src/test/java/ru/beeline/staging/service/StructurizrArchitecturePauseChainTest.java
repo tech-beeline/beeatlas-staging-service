@@ -29,14 +29,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * SFDM-4267: прогон structurizr-architecture после saver встаёт на паузу, publisher до apply не вызывается.
+ * structurizr-architecture без manual: после saver цепочка сразу вызывает publisher.
  */
 class StructurizrArchitecturePauseChainTest {
 
@@ -82,26 +81,22 @@ class StructurizrArchitecturePauseChainTest {
         run.setStatus("saving");
         when(runRepository.findById(RUN_ID)).thenAnswer(invocation -> Optional.of(run));
         when(runRepository.claim(eq(RUN_ID), anyString(), any(), any())).thenReturn(1);
-        doAnswer(invocation -> {
-            run.setStatus(invocation.getArgument(1));
-            return null;
-        }).when(runRepository).pause(eq(RUN_ID), anyString());
     }
 
     @Test
-    @DisplayName("После saver прогон встаёт в awaiting_review и publisher до apply не вызывается")
-    void pausesAfterSaverWithoutPublishing() throws Exception {
+    @DisplayName("После saver при status=saving вызывается publisher, pause не вызывается")
+    void continuesToPublisherWithoutPause() throws Exception {
         when(stageLogRepository.findByRunIdOrderByStartedAt(RUN_ID))
                 .thenReturn(completed("adapter", "validator", "transformer", "saver"));
 
         service.runArtifactChain(RUN_ID, TYPE);
 
-        verify(runRepository).pause(RUN_ID, PipelineDefinitions.PAUSE_STATUS);
-        verify(publisher, never()).execute(anyLong());
+        verify(runRepository, never()).pause(anyLong(), anyString());
+        verify(publisher).execute(RUN_ID);
     }
 
     @Test
-    @DisplayName("После apply цепочка проходит manual и вызывает publisher")
+    @DisplayName("После apply цепочка вызывает publisher")
     void applyReachesPublisher() throws Exception {
         run.setStatus("applying");
         when(stageLogRepository.findByRunIdOrderByStartedAt(RUN_ID))

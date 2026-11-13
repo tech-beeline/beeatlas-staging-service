@@ -77,14 +77,12 @@ public class PipelineDefinitions {
                                         "validator", StructurizrArchitectureValidator.MODULE_CODE,
                                         "transformer", StructurizrArchitectureTransformer.MODULE_CODE,
                                         "saver", StructurizrArchitectureCanonicalSaver.MODULE_CODE,
-                                        "manual", MANUAL_MODULE_CODE,
                                         "publisher", StructurizrArchitecturePublisher.MODULE_CODE),
                         "structurizr-sequence", Map.of(
                                         "adapter", StructurizrSequenceAdapter.MODULE_CODE,
                                         "validator", StructurizrSequenceValidator.MODULE_CODE,
                                         "transformer", StructurizrSequenceTransformer.MODULE_CODE,
                                         "saver", E2ECanonicalSaver.MODULE_CODE,
-                                        "manual", MANUAL_MODULE_CODE,
                                         "publisher", E2ePublisher.MODULE_CODE),
                         "metric-queries", Map.of(
                                         "pre-adapter", MetricQueriesPreAdapter.MODULE_CODE,

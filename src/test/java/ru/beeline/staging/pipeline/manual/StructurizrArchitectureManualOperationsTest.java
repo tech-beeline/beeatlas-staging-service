@@ -83,17 +83,17 @@ class StructurizrArchitectureManualOperationsTest {
     }
 
     @Test
-    @DisplayName("В цепочке structurizr-architecture стадия manual стоит между saver и publisher")
-    void manualStageSitsBetweenSaverAndPublisher() {
+    @DisplayName("В цепочке structurizr-architecture нет manual: adapter → validator → transformer → saver → publisher")
+    void chainGoesFromSaverStraightToPublisher() {
         PipelineDefinitions definitions = new PipelineDefinitions();
 
         assertThat(definitions.moduleMapFor(TYPE))
-                .containsEntry("manual", ManualOperations.MODULE_CODE)
+                .doesNotContainKey("manual")
                 .doesNotContainKey("pre-adapter");
         List<String> order = PipelineDefinitions.STAGE_ORDER.stream()
                 .filter(stage -> definitions.hasStage(TYPE, stage))
                 .toList();
-        assertThat(order).containsExactly("adapter", "validator", "transformer", "saver", "manual", "publisher");
+        assertThat(order).containsExactly("adapter", "validator", "transformer", "saver", "publisher");
     }
 
     @Test
