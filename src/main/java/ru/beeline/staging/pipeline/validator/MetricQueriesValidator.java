@@ -25,7 +25,8 @@ public class MetricQueriesValidator implements ArtifactValidator {
 
     private static final Set<String> TARGET_REF_IDS = Set.of("A75", "A95", "B", "C", "E4xx");
     private static final Set<String> KNOWN_DATASOURCE_TYPES = Set.of("prometheus", "elasticsearch", "opensearch", "grafana");
-    private static final Set<String> ALLOWED_ENTITY_TYPES = Set.of("product", "container", "interface", "object");
+    private static final Set<String> ALLOWED_ENTITY_TYPES =
+            Set.of("product", "container", "interface", "object", "discovered-interface");
     private static final Pattern GRAFANA_DASHBOARD_URL = Pattern.compile("/d(?:-solo)?/[^/]+");
     private static final Pattern ABSOLUTE_HTTP_URL = Pattern.compile("(?i)^https?://\\S+$");
 

@@ -7,6 +7,7 @@ import ru.beeline.staging.client.SourceMetricClient;
 import ru.beeline.staging.domain.Configuration;
 import ru.beeline.staging.dto.notice.ArtifactNotice;
 import ru.beeline.staging.product.dto.ContainerMetricDto;
+import ru.beeline.staging.product.dto.DiscoveredInterfaceMetricDto;
 import ru.beeline.staging.product.dto.InterfaceMetricDto;
 import ru.beeline.staging.product.dto.ProductMetricDto;
 import ru.beeline.staging.product.dto.SourceMetricDto;
@@ -43,6 +44,49 @@ class MetricQueriesPreAdapterTest {
         assertThat(found.get(1).metadata()).containsEntry("entity_type", "container");
         assertThat(found.get(2).metadata()).containsEntry("entity_type", "interface");
         assertThat(preAdapter.scanWithNotices(config()).notices()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Discovered-интерфейс становится артефактом discovered-interface")
+    void mapsDiscoveredInterface() {
+        DiscoveredInterfaceMetricDto discovered = new DiscoveredInterfaceMetricDto();
+        discovered.setExternalId(" ext.api ");
+        discovered.setName(" ");
+        discovered.setSourceMetric("https://grafana/d/abc/x");
+        SourceMetricDto dto = sourceMetric(List.of(), List.of(), List.of());
+        dto.setDiscoveredInterfaces(List.of(discovered));
+        when(sourceMetricClient.fetchAll()).thenReturn(dto);
+
+        List<ArtifactPreAdapter.FoundArtifact> found = preAdapter.scan(config());
+
+        assertThat(found).hasSize(1);
+        assertThat(found.get(0).uid()).isEqualTo("ext.api");
+        assertThat(found.get(0).metadata())
+                .containsEntry("entity_type", "discovered-interface")
+                .containsEntry("name", "ext.api")
+                .containsEntry("apiMetricTemplateUrl", "https://grafana/d/abc/x");
+    }
+
+    @Test
+    @DisplayName("Совпадение uid с interface отбрасывает discovered-interface")
+    void dropsDiscoveredInterfaceOnDuplicateUid() {
+        DiscoveredInterfaceMetricDto discovered = new DiscoveredInterfaceMetricDto();
+        discovered.setExternalId("pay-api");
+        discovered.setName("Pay");
+        discovered.setSourceMetric("https://grafana/d/zzz/d");
+        SourceMetricDto dto = sourceMetric(
+                List.of(),
+                List.of(),
+                List.of(anInterface("pay-api", "https://grafana/d/ghi/z")));
+        dto.setDiscoveredInterfaces(List.of(discovered));
+        when(sourceMetricClient.fetchAll()).thenReturn(dto);
+
+        ArtifactPreAdapter.ScanResult result = preAdapter.scanWithNotices(config());
+
+        assertThat(result.found()).hasSize(1);
+        assertThat(result.found().get(0).metadata()).containsEntry("entity_type", "interface");
+        assertThat(result.notices()).extracting(ArtifactNotice::code)
+                .containsExactly("metric_queries.preadapter.scan.duplicate_uid");
     }
 
     @Test

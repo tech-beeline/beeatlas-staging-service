@@ -8,6 +8,7 @@ import ru.beeline.staging.client.SourceMetricClient;
 import ru.beeline.staging.domain.Configuration;
 import ru.beeline.staging.dto.notice.ArtifactNotice;
 import ru.beeline.staging.product.dto.ContainerMetricDto;
+import ru.beeline.staging.product.dto.DiscoveredInterfaceMetricDto;
 import ru.beeline.staging.product.dto.InterfaceMetricDto;
 import ru.beeline.staging.product.dto.ProductMetricDto;
 import ru.beeline.staging.product.dto.SourceMetricDto;
@@ -27,6 +28,7 @@ public class MetricQueriesPreAdapter implements ArtifactPreAdapter {
     private static final String ENTITY_PRODUCT   = "product";
     private static final String ENTITY_CONTAINER = "container";
     private static final String ENTITY_INTERFACE = "interface";
+    private static final String ENTITY_DISCOVERED_INTERFACE = "discovered-interface";
 
     private final SourceMetricClient sourceMetricClient;
     private final ObjectMapper       objectMapper;
@@ -36,7 +38,7 @@ public class MetricQueriesPreAdapter implements ArtifactPreAdapter {
 
     @Override
     public String description() {
-        return "Scans fdm-products (GET /api/v1/source-metric) for products/containers/interfaces carrying source_metric";
+        return "Scans fdm-products (GET /api/v1/source-metric) for products/containers/interfaces/discovered interfaces carrying source_metric";
     }
 
     @Override
@@ -65,18 +67,25 @@ public class MetricQueriesPreAdapter implements ArtifactPreAdapter {
         List<FoundArtifact> result = new ArrayList<>();
 
         for (ProductMetricDto product : nullSafe(response.getProducts())) {
-            addArtifact(product.getAlias(), ENTITY_PRODUCT, product.getSourceMetric(), result, notices);
+            addArtifact(product.getAlias(), ENTITY_PRODUCT, product.getSourceMetric(),
+                    product.getAlias(), result, notices);
         }
         for (ContainerMetricDto container : nullSafe(response.getContainers())) {
-            addArtifact(container.getCode(), ENTITY_CONTAINER, container.getSourceMetric(), result, notices);
+            addArtifact(container.getCode(), ENTITY_CONTAINER, container.getSourceMetric(),
+                    container.getCode(), result, notices);
         }
         for (InterfaceMetricDto anInterface : nullSafe(response.getInterfaces())) {
-            addArtifact(anInterface.getCode(), ENTITY_INTERFACE, anInterface.getSourceMetric(), result, notices);
+            addArtifact(anInterface.getCode(), ENTITY_INTERFACE, anInterface.getSourceMetric(),
+                    anInterface.getCode(), result, notices);
+        }
+        for (DiscoveredInterfaceMetricDto discovered : nullSafe(response.getDiscoveredInterfaces())) {
+            addArtifact(discovered.getExternalId(), ENTITY_DISCOVERED_INTERFACE, discovered.getSourceMetric(),
+                    discovered.getName(), result, notices);
         }
         return result;
     }
 
-    private void addArtifact(String rawUid, String entityType, String rawUrl,
+    private void addArtifact(String rawUid, String entityType, String rawUrl, String rawName,
                              List<FoundArtifact> result, List<ArtifactNotice> notices) {
         String uid = trimToNull(rawUid);
         if (uid == null) {
@@ -92,9 +101,14 @@ public class MetricQueriesPreAdapter implements ArtifactPreAdapter {
             return;
         }
 
+        String name = trimToNull(rawName);
+        if (name == null) {
+            name = uid;
+        }
+
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("entity_type", entityType);
-        metadata.put("name", uid);
+        metadata.put("name", name);
         metadata.put("apiMetricTemplateUrl", url);
         result.add(new FoundArtifact(uid, metadata));
     }

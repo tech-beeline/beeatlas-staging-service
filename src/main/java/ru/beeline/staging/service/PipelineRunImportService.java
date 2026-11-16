@@ -348,6 +348,11 @@ public class PipelineRunImportService {
                     .findFirst()
                     .map(item -> new MetricSource(item.getCode(), item.getSourceMetric()))
                     .orElse(null);
+            case "discovered-interface" -> nullSafe(response.getDiscoveredInterfaces()).stream()
+                    .filter(item -> uid.equals(trimToNull(item.getExternalId())) && hasText(item.getSourceMetric()))
+                    .findFirst()
+                    .map(item -> new MetricSource(discoveredName(item.getName(), uid), item.getSourceMetric()))
+                    .orElse(null);
             default -> null;
         };
     }
@@ -358,6 +363,19 @@ public class PipelineRunImportService {
 
     private static boolean hasText(String value) {
         return value != null && !value.isBlank();
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String discoveredName(String name, String uid) {
+        String trimmed = trimToNull(name);
+        return trimmed != null ? trimmed : uid;
     }
 
     private record MetricSource(String name, String url) { }
