@@ -12,6 +12,8 @@ import ru.beeline.staging.client.ProductServiceClient;
 import ru.beeline.staging.client.SourceMetricClient;
 import ru.beeline.staging.product.dto.ContainerMetricDto;
 import ru.beeline.staging.product.dto.ContainerWithInterfacesSummary;
+import ru.beeline.staging.product.dto.DiscoveredInterfaceMetricDto;
+import ru.beeline.staging.product.dto.DiscoveredInterfaceSummary;
 import ru.beeline.staging.product.dto.InterfaceMetricDto;
 import ru.beeline.staging.product.dto.ProductAliasSummary;
 import ru.beeline.staging.product.dto.ProductInterfaceSummary;
@@ -62,6 +64,7 @@ public class SourceMetricMigrationService {
     private static final String ENTITY_PRODUCT = SourceMetricEntityTypeResolver.PRODUCT;
     private static final String ENTITY_CONTAINER = SourceMetricEntityTypeResolver.CONTAINER;
     private static final String ENTITY_INTERFACE = SourceMetricEntityTypeResolver.INTERFACE;
+    private static final String ENTITY_DISCOVERED_INTERFACE = "discovered-interface";
 
     private static final String STAGE_SPARX_READ = "SPARX_READ";
     private static final String STAGE_CURRENT_STATE_READ = "CURRENT_STATE_READ";
@@ -108,10 +111,12 @@ public class SourceMetricMigrationService {
         try {
             current = sourceMetricClient.fetchAll();
             currentByKey = indexCurrent(current);
-            log.info("fdm-products current source_metric values received: products={}, containers={}, interfaces={}",
+            log.info("fdm-products current source_metric values received: products={}, containers={}, interfaces={}, "
+                            + "discoveredInterfaces={}",
                     nullSafe(current.getProducts()).size(),
                     nullSafe(current.getContainers()).size(),
-                    nullSafe(current.getInterfaces()).size());
+                    nullSafe(current.getInterfaces()).size(),
+                    nullSafe(current.getDiscoveredInterfaces()).size());
         } catch (Exception e) {
             currentStateAvailable = false;
             log.error("Source metric migration: failed to fetch current source_metric values", e);
@@ -120,6 +125,7 @@ public class SourceMetricMigrationService {
         }
 
         SourceMetricSnapshot snapshot = buildSnapshot(current, startedAt);
+        DiscoveredCatalog discoveredCatalog = new DiscoveredCatalog(errors);
 
         List<ProductSummary> products = List.of();
         Map<String, String> productAliases = new LinkedHashMap<>();
@@ -199,7 +205,7 @@ public class SourceMetricMigrationService {
             }
             ReportFiles files = resolveReportFiles(errors);
             return finalizeReport(dryRun, startedAt, rows.size(), items, errors, false,
-                    false, files, null);
+                    false, 0, 0, files, null);
         }
 
         Map<TargetKey, List<TargetRef>> catalog = new LinkedHashMap<>();
@@ -296,6 +302,30 @@ public class SourceMetricMigrationService {
                     items.add(rowItem(candidate.row(), candidate.level(),
                             SourceMetricMigrationStatus.SKIP_LOOKUP_FAILED,
                             "fdm-products lookup failed for level=" + candidate.level()
+                                    + ", product=" + key.productAlias()));
+                    continue;
+                }
+                List<TargetRef> discovered = resolveDiscoveredTargets(candidate, discoveredCatalog);
+                if (!discovered.isEmpty()) {
+                    if (ENTITY_INTERFACE.equals(candidate.level()) && discovered.size() > 1) {
+                        items.add(rowItem(candidate.row(), candidate.level(),
+                                SourceMetricMigrationStatus.SKIP_CONFLICT,
+                                "multiple discovered interfaces for level=" + candidate.level()
+                                        + ", uid=" + candidate.uid() + ", product=" + key.productAlias()
+                                        + ": " + describeTargets(discovered)));
+                        continue;
+                    }
+                    for (TargetRef target : discovered) {
+                        TargetIdentity identity = new TargetIdentity(target.entityType(), target.id());
+                        candidatesByTarget.computeIfAbsent(identity, ignored -> new ArrayList<>()).add(candidate);
+                        targetsById.putIfAbsent(identity, target);
+                    }
+                    continue;
+                }
+                if (discoveredCatalog.failed(key.productAlias())) {
+                    items.add(rowItem(candidate.row(), candidate.level(),
+                            SourceMetricMigrationStatus.SKIP_LOOKUP_FAILED,
+                            "discovered interface lookup failed for level=" + candidate.level()
                                     + ", product=" + key.productAlias()));
                     continue;
                 }
@@ -397,7 +427,8 @@ public class SourceMetricMigrationService {
         }
 
         return finalizeReport(dryRun, startedAt, rows.size(), items, errors, true,
-                snapshotCreated, files, reconciliationError);
+                snapshotCreated, discoveredCatalog.catalogSize(), discoveredCatalog.productsLookedUp(),
+                files, reconciliationError);
     }
 
     private List<SourceMetricRow> readSparxRows(List<SourceMetricMigrationError> errors) {
@@ -613,6 +644,154 @@ public class SourceMetricMigrationService {
         return matched;
     }
 
+    /**
+     * Ленивый каталог discovered-интерфейсов: перечисление по продукту
+     * ({@code GET /api/v2/product/{cmdb}/interface/sparx}) с кэшем на прогон.
+     *
+     * <p>{@code GET /api/v1/source-metric} для обнаружения целей не подходит: он возвращает только
+     * сущности с уже заполненным {@code source_metric}, то есть не может найти те discovered-интерфейсы,
+     * которые миграция должна заполнить.
+     */
+    private final class DiscoveredCatalog {
+
+        private final Map<String, List<DiscoveredRef>> byProduct = new LinkedHashMap<>();
+        private final Set<String> failedProducts = new LinkedHashSet<>();
+        private final List<SourceMetricMigrationError> errors;
+
+        private DiscoveredCatalog(List<SourceMetricMigrationError> errors) {
+            this.errors = errors;
+        }
+
+        private List<DiscoveredRef> forProduct(String productAlias) {
+            String alias = trimToNull(productAlias);
+            if (alias == null) {
+                return List.of();
+            }
+            String cacheKey = normalize(alias);
+            List<DiscoveredRef> cached = byProduct.get(cacheKey);
+            if (cached != null) {
+                return cached;
+            }
+            if (failedProducts.contains(cacheKey)) {
+                return List.of();
+            }
+            try {
+                List<DiscoveredRef> refs = new ArrayList<>();
+                for (DiscoveredInterfaceSummary productInterface
+                        : nullSafe(productServiceClient.listDiscoveredInterfaces(alias))) {
+                    String externalId = trimToNull(productInterface.getExternalId());
+                    if (productInterface.getId() == null || externalId == null) {
+                        continue;
+                    }
+                    refs.add(new DiscoveredRef(productInterface.getId(), externalId,
+                            trimToNull(productInterface.getName())));
+                }
+                byProduct.put(cacheKey, refs);
+                log.info("fdm-products discovered interfaces loaded: product={}, source={}, interfaces={}",
+                        alias, ProductServiceClient.DISCOVERED_INTERFACE_SOURCE, refs.size());
+                return refs;
+            } catch (Exception e) {
+                failedProducts.add(cacheKey);
+                log.warn("Source metric migration: discovered interface lookup failed for product={}", alias, e);
+                addError(errors, STAGE_INTERFACE_LOOKUP, ENTITY_DISCOVERED_INTERFACE, null, null,
+                        "Failed to fetch discovered interfaces for product=" + alias + ": " + e.getMessage(), e);
+                return List.of();
+            }
+        }
+
+        private boolean failed(String productAlias) {
+            String alias = trimToNull(productAlias);
+            return alias != null && failedProducts.contains(normalize(alias));
+        }
+
+        private int catalogSize() {
+            return byProduct.values().stream().mapToInt(List::size).sum();
+        }
+
+        private int productsLookedUp() {
+            return byProduct.size();
+        }
+    }
+
+    /**
+     * Фолбэк-резолв цели среди discovered-интерфейсов продукта (SFDM-4402).
+     *
+     * <p>Интерфейс: {@code external_id} discovered-интерфейса совпадает с остатком EA-alias после
+     * продукта ({@code <interface_code>.<container_code>}) — то есть и при неразрешённом container code
+     * в curated-каталоге. Контейнер: ссылка наследуется всем discovered-интерфейсам продукта, у которых
+     * контейнерная часть {@code external_id} (всё после первой точки) равна коду контейнера.
+     *
+     * <p>GUID-only объекты EA и элементы без разрешённого продукта не матчатся: {@code external_id}
+     * discovered-интерфейса — составной код, а не GUID.
+     */
+    private List<TargetRef> resolveDiscoveredTargets(Candidate candidate, DiscoveredCatalog catalog) {
+        SourceMetricKey key = candidate.key();
+        String productAlias = trimToNull(key.productAlias());
+        if (productAlias == null) {
+            return List.of();
+        }
+        if (!ENTITY_INTERFACE.equals(candidate.level()) && !ENTITY_CONTAINER.equals(candidate.level())) {
+            return List.of();
+        }
+        List<DiscoveredRef> scoped = catalog.forProduct(productAlias);
+        if (scoped.isEmpty()) {
+            return List.of();
+        }
+        if (ENTITY_INTERFACE.equals(candidate.level())) {
+            String expected = interfaceExternalId(key);
+            if (expected == null) {
+                return List.of();
+            }
+            return scoped.stream()
+                    .filter(ref -> normalizedEquals(ref.externalId(), expected))
+                    .map(ref -> discoveredTarget(ref, productAlias))
+                    .toList();
+        }
+        if (ENTITY_CONTAINER.equals(candidate.level())) {
+            String containerCode = trimToNull(key.entityCode()) != null
+                    ? key.entityCode() : trimToNull(key.rawSuffix());
+            if (containerCode == null) {
+                return List.of();
+            }
+            return scoped.stream()
+                    .filter(ref -> normalizedEquals(discoveredContainerOf(ref.externalId()), containerCode))
+                    .sorted(Comparator.comparing((DiscoveredRef ref) -> normalize(ref.externalId())))
+                    .map(ref -> discoveredTarget(ref, productAlias))
+                    .toList();
+        }
+        return List.of();
+    }
+
+    private String interfaceExternalId(SourceMetricKey key) {
+        String rawSuffix = trimToNull(key.rawSuffix());
+        if (rawSuffix != null) {
+            return rawSuffix;
+        }
+        String entityCode = trimToNull(key.entityCode());
+        String containerCode = trimToNull(key.containerCode());
+        if (entityCode == null || containerCode == null) {
+            return null;
+        }
+        return entityCode + "." + containerCode;
+    }
+
+    private TargetRef discoveredTarget(DiscoveredRef ref, String productAlias) {
+        return new TargetRef(ENTITY_DISCOVERED_INTERFACE, ref.id(), ref.externalId(), productAlias,
+                discoveredContainerOf(ref.externalId()));
+    }
+
+    private static String discoveredContainerOf(String externalId) {
+        String value = trimToNull(externalId);
+        if (value == null) {
+            return null;
+        }
+        int dot = value.indexOf('.');
+        if (dot < 0 || dot == value.length() - 1) {
+            return null;
+        }
+        return value.substring(dot + 1);
+    }
+
     private void addCurrentTargets(SourceMetricDto current, Map<TargetKey, List<TargetRef>> catalog) {
         for (ProductMetricDto product : nullSafe(current.getProducts())) {
             if (product.getId() != null && product.getAlias() != null) {
@@ -822,7 +1001,7 @@ public class SourceMetricMigrationService {
             TargetIdentity identity = entry.getKey();
             List<Candidate> group = entry.getValue();
             TargetRef target = targetsById.get(identity);
-            TargetKey key = key(target.entityType(), target.uid());
+            TargetKey key = targetKey(target);
 
             Set<String> urls = group.stream()
                     .map(candidate -> candidate.row().getApiMetricTemplate().trim())
@@ -905,7 +1084,7 @@ public class SourceMetricMigrationService {
             int mismatchCount = 0;
 
             for (AppliedWrite applied : appliedWrites) {
-                TargetKey key = key(applied.action().target().entityType(), applied.action().target().uid());
+                TargetKey key = targetKey(applied.action().target());
                 CurrentValue currentValue = afterByKey.get(key);
                 String actual = currentValue != null ? trimToNull(currentValue.sourceMetric()) : null;
                 boolean verified = Objects.equals(applied.action().newValue(), actual);
@@ -978,6 +1157,13 @@ public class SourceMetricMigrationService {
                         new CurrentValue(anInterface.getId(), anInterface.getCode(), anInterface.getSourceMetric()));
             }
         }
+        for (DiscoveredInterfaceMetricDto discovered : nullSafe(sourceMetric.getDiscoveredInterfaces())) {
+            String externalId = trimToNull(discovered.getExternalId());
+            if (discovered.getId() != null && externalId != null && discovered.getSourceMetric() != null) {
+                result.put(key(ENTITY_DISCOVERED_INTERFACE, discoveredIdKey(discovered.getId())),
+                        new CurrentValue(discovered.getId(), externalId, discovered.getSourceMetric()));
+            }
+        }
         return result;
     }
 
@@ -1001,6 +1187,13 @@ public class SourceMetricMigrationService {
                         anInterface.getCode(), anInterface.getSourceMetric()));
             }
         }
+        for (DiscoveredInterfaceMetricDto discovered : nullSafe(sourceMetric.getDiscoveredInterfaces())) {
+            String externalId = trimToNull(discovered.getExternalId());
+            if (discovered.getId() != null && externalId != null && discovered.getSourceMetric() != null) {
+                values.add(new SourceMetricSnapshotEntry(ENTITY_DISCOVERED_INTERFACE, discovered.getId(),
+                        externalId, discovered.getSourceMetric()));
+            }
+        }
         return SourceMetricSnapshot.builder().takenAt(takenAt).values(values).build();
     }
 
@@ -1011,6 +1204,8 @@ public class SourceMetricMigrationService {
                                                        List<SourceMetricMigrationError> errors,
                                                        boolean currentStateAvailable,
                                                        boolean snapshotCreated,
+                                                       int discoveredCatalogSize,
+                                                       int discoveredProducts,
                                                        ReportFiles files,
                                                        String reconciliationError) {
         items.sort(Comparator.comparing(SourceMetricMigrationItem::getEaObjectId,
@@ -1026,7 +1221,7 @@ public class SourceMetricMigrationService {
                 .currentStateAvailable(currentStateAvailable)
                 .startedAt(startedAt)
                 .completedAt(Instant.now().toString())
-                .summary(buildSummary(totalEaObjects, items, errors))
+                .summary(buildSummary(totalEaObjects, items, errors, discoveredCatalogSize, discoveredProducts))
                 .items(items)
                 .errors(errors)
                 .snapshotPath(snapshotCreated && files != null ? files.snapshotPath().toString() : null)
@@ -1039,7 +1234,7 @@ public class SourceMetricMigrationService {
             writeReport(report, files.reportPath(), errors);
         }
 
-        report.setSummary(buildSummary(totalEaObjects, items, errors));
+        report.setSummary(buildSummary(totalEaObjects, items, errors, discoveredCatalogSize, discoveredProducts));
         report.setSuccessful(isSuccessful(errors, items));
 
         log.info("Source metric migration finished: dryRun={}, successful={}, summary={}, errors={}",
@@ -1112,6 +1307,7 @@ public class SourceMetricMigrationService {
                 .uid(action.candidate().uid())
                 .url(action.newValue())
                 .targetId(action.target().id())
+                .targetType(targetType(action.target()))
                 .oldValue(action.oldValue())
                 .newValue(action.newValue())
                 .status(status.name())
@@ -1121,6 +1317,10 @@ public class SourceMetricMigrationService {
                 .verified(verified)
                 .reason(reason)
                 .build();
+    }
+
+    private static String targetType(TargetRef target) {
+        return ENTITY_DISCOVERED_INTERFACE.equals(target.entityType()) ? ENTITY_DISCOVERED_INTERFACE : null;
     }
 
     private boolean isValidGrafanaUrl(String url) {
@@ -1197,7 +1397,7 @@ public class SourceMetricMigrationService {
 
     private void writeCsv(List<SourceMetricMigrationItem> items, Path path,
                           List<SourceMetricMigrationError> errors) {
-        String[] header = {"eaObjectId", "eaGuid", "eaName", "level", "uid", "url", "targetId",
+        String[] header = {"eaObjectId", "eaGuid", "eaName", "level", "uid", "url", "targetId", "targetType",
                 "oldValue", "newValue", "status", "outcome", "success", "applied", "verified", "reason"};
         try (BufferedWriter writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8)) {
             writer.write(String.join(",", header));
@@ -1211,6 +1411,7 @@ public class SourceMetricMigrationService {
                         csv(item.getUid()),
                         csv(item.getUrl()),
                         csv(item.getTargetId()),
+                        csv(item.getTargetType()),
                         csv(item.getOldValue()),
                         csv(item.getNewValue()),
                         csv(item.getStatus()),
@@ -1231,7 +1432,9 @@ public class SourceMetricMigrationService {
 
     private Map<String, Integer> buildSummary(int totalEaObjects,
                                               List<SourceMetricMigrationItem> items,
-                                              List<SourceMetricMigrationError> errors) {
+                                              List<SourceMetricMigrationError> errors,
+                                              int discoveredCatalogSize,
+                                              int discoveredProducts) {
         Map<String, Integer> summary = new LinkedHashMap<>();
         summary.put("totalEaObjects", totalEaObjects);
         summary.put("create", countStatus(items, SourceMetricMigrationStatus.CREATE));
@@ -1249,6 +1452,15 @@ public class SourceMetricMigrationService {
                 countStatus(items, SourceMetricMigrationStatus.SKIP_CURRENT_STATE_UNAVAILABLE));
         summary.put("skipSnapshotFailed", countStatus(items, SourceMetricMigrationStatus.SKIP_SNAPSHOT_FAILED));
         summary.put("writeFailed", countStatus(items, SourceMetricMigrationStatus.WRITE_FAILED));
+        summary.put("discoveredCatalog", discoveredCatalogSize);
+        summary.put("discoveredProducts", discoveredProducts);
+        summary.put("targetDiscoveredInterface", countTargetType(items, ENTITY_DISCOVERED_INTERFACE));
+        summary.put("createDiscoveredInterface",
+                countTargetTypeStatus(items, ENTITY_DISCOVERED_INTERFACE, SourceMetricMigrationStatus.CREATE));
+        summary.put("overwriteDiscoveredInterface",
+                countTargetTypeStatus(items, ENTITY_DISCOVERED_INTERFACE, SourceMetricMigrationStatus.OVERWRITE));
+        summary.put("unchangedDiscoveredInterface",
+                countTargetTypeStatus(items, ENTITY_DISCOVERED_INTERFACE, SourceMetricMigrationStatus.UNCHANGED));
         summary.put("success", countOutcome(items, SourceMetricMigrationOutcome.SUCCESS));
         summary.put("failed", countOutcome(items, SourceMetricMigrationOutcome.FAILED));
         summary.put("skipped", countOutcome(items, SourceMetricMigrationOutcome.SKIPPED));
@@ -1267,6 +1479,17 @@ public class SourceMetricMigrationService {
 
     private int countOutcome(List<SourceMetricMigrationItem> items, SourceMetricMigrationOutcome outcome) {
         return (int) items.stream().filter(item -> outcome.name().equals(item.getOutcome())).count();
+    }
+
+    private int countTargetType(List<SourceMetricMigrationItem> items, String targetType) {
+        return (int) items.stream().filter(item -> targetType.equals(item.getTargetType())).count();
+    }
+
+    private int countTargetTypeStatus(List<SourceMetricMigrationItem> items, String targetType,
+                                      SourceMetricMigrationStatus status) {
+        return (int) items.stream()
+                .filter(item -> targetType.equals(item.getTargetType()) && status.name().equals(item.getStatus()))
+                .count();
     }
 
     private boolean isSuccessful(List<SourceMetricMigrationError> errors,
@@ -1320,6 +1543,21 @@ public class SourceMetricMigrationService {
         return new TargetKey(level, normalize(uid));
     }
 
+    /**
+     * Ключ текущего значения для цели: для curated-сущностей — по {@code uid} ({@code alias}/{@code code}),
+     * для discovered-интерфейса — по {@code id} (в разных продуктах {@code external_id} может совпадать).
+     */
+    private static TargetKey targetKey(TargetRef target) {
+        if (ENTITY_DISCOVERED_INTERFACE.equals(target.entityType())) {
+            return key(ENTITY_DISCOVERED_INTERFACE, discoveredIdKey(target.id()));
+        }
+        return key(target.entityType(), target.uid());
+    }
+
+    private static String discoveredIdKey(Long id) {
+        return "id:" + id;
+    }
+
     private static String normalize(String value) {
         return value == null ? "" : value.trim().toLowerCase();
     }
@@ -1359,6 +1597,9 @@ public class SourceMetricMigrationService {
     }
 
     private record TargetRef(String entityType, Long id, String uid, String productAlias, String containerCode) {
+    }
+
+    private record DiscoveredRef(Long id, String externalId, String name) {
     }
 
     private record CurrentValue(Long id, String uid, String sourceMetric) {

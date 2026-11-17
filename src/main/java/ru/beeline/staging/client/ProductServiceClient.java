@@ -12,6 +12,7 @@ import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 import ru.beeline.staging.product.dto.ContainerByCodeSummary;
 import ru.beeline.staging.product.dto.ContainerWithInterfacesSummary;
+import ru.beeline.staging.product.dto.DiscoveredInterfaceSummary;
 import ru.beeline.staging.product.dto.OperationSearchResponse;
 import ru.beeline.staging.product.dto.ProductAliasSummary;
 import ru.beeline.staging.product.dto.ProductInterfaceSummary;
@@ -26,6 +27,9 @@ import java.util.Optional;
 @Slf4j
 @Repository
 public class ProductServiceClient {
+
+    /** Источник discovered-интерфейсов контура миграции source_metric — e2e-выгрузка из Sparx EA. */
+    public static final String DISCOVERED_INTERFACE_SOURCE = "sparx";
 
     private final RestTemplate restTemplate;
     private final String baseUrl;
@@ -108,6 +112,34 @@ public class ProductServiceClient {
             return interfaces != null ? List.of(interfaces) : List.of();
         } catch (Exception e) {
             throw new IllegalStateException("Failed to fetch product interfaces: alias=" + productAlias
+                    + " url=" + url + " - " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Обнаруженные интерфейсы продукта указанного источника (по умолчанию — {@code sparx}).
+     *
+     * <p>Возвращает только интерфейсы без учёта {@code source_metric}, поэтому это единственный способ
+     * найти цели миграции: {@code GET /api/v1/source-metric} отдаёт лишь уже заполненные значения.
+     * Используется v2-эндпоинт: {@code discovered_interface.external_id} — текст (составной код Sparx),
+     * v1 падает 400 при приведении к числу.
+     */
+    public List<DiscoveredInterfaceSummary> listDiscoveredInterfaces(String alias) {
+        String productAlias = alias == null ? "" : alias.trim();
+        String url = UriComponentsBuilder
+                .fromHttpUrl(baseUrl + "/api/v2/product/{alias}/interface/" + DISCOVERED_INTERFACE_SOURCE)
+                .buildAndExpand(productAlias)
+                .toUriString();
+        log.info("Fetching discovered product interfaces: alias={} url={}", productAlias, url);
+        try {
+            DiscoveredInterfaceSummary[] interfaces =
+                    restTemplate.getForObject(url, DiscoveredInterfaceSummary[].class);
+            return interfaces != null ? List.of(interfaces) : List.of();
+        } catch (HttpClientErrorException.NotFound e) {
+            log.warn("Discovered interface lookup: product={} is not found in fdm-products", productAlias);
+            return List.of();
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to fetch discovered product interfaces: alias=" + productAlias
                     + " url=" + url + " - " + e.getMessage(), e);
         }
     }

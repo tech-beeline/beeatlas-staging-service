@@ -13,5 +13,7 @@ public class DiscoveredInterfaceMetricDto {
     private Long id;
     private String externalId;
     private String name;
+    private String source;
+    private String productAlias;
     private String sourceMetric;
 }

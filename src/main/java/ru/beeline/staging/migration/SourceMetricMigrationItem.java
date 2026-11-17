@@ -21,6 +21,7 @@ public class SourceMetricMigrationItem {
     private String uid;
     private String url;
     private Long targetId;
+    private String targetType;
     private String oldValue;
     private String newValue;
     private String status;

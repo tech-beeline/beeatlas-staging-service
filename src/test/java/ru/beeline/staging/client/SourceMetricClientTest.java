@@ -45,6 +45,37 @@ class SourceMetricClientTest {
     }
 
     @Test
+    @DisplayName("GET /api/v1/source-metric маппит секцию discoveredInterfaces")
+    void fetchesDiscoveredInterfaces() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
+        server.expect(requestTo(URL)).andRespond(withSuccess("""
+                {
+                  "discoveredInterfaces": [{
+                    "id": 10,
+                    "externalId": "ext_callbcallbackrich.ext_1cretailprod.1cretail",
+                    "name": "CallBCallBackRich",
+                    "source": "MAPIC",
+                    "productAlias": "1CRETAIL",
+                    "sourceMetric": "https://grafana.example/d/abc/dashboard"
+                  }]
+                }
+                """, MediaType.APPLICATION_JSON));
+
+        SourceMetricDto result = new SourceMetricClient(restTemplate, BASE_URL).fetchAll();
+
+        assertThat(result.getDiscoveredInterfaces()).singleElement().satisfies(discovered -> {
+            assertThat(discovered.getId()).isEqualTo(10L);
+            assertThat(discovered.getExternalId()).isEqualTo("ext_callbcallbackrich.ext_1cretailprod.1cretail");
+            assertThat(discovered.getName()).isEqualTo("CallBCallBackRich");
+            assertThat(discovered.getSource()).isEqualTo("MAPIC");
+            assertThat(discovered.getProductAlias()).isEqualTo("1CRETAIL");
+            assertThat(discovered.getSourceMetric()).isEqualTo("https://grafana.example/d/abc/dashboard");
+        });
+        server.verify();
+    }
+
+    @Test
     @DisplayName("PUT /api/v1/source-metric передаёт entity/id и тело sourceMetric")
     void updatesSourceMetric() {
         RestTemplate restTemplate = new RestTemplate();
