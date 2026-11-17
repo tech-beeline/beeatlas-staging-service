@@ -121,8 +121,8 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
     // ---------------------------------------------------------------- контейнеры и интерфейсы
 
     private List<StructurizrArchitectureSnapshot.ContainerDraft> containersOf(JsonNode system, JsonNode root,
-            String mnemonic, List<ArtifactNotice> notices,
-            Map<StructurizrArchitectureSnapshot.ContainerDraft, String> technologyFields) {
+                                                                              String mnemonic, List<ArtifactNotice> notices,
+                                                                              Map<StructurizrArchitectureSnapshot.ContainerDraft, String> technologyFields) {
         List<StructurizrArchitectureSnapshot.ContainerDraft> result = new ArrayList<>();
         for (JsonNode container : system.path("containers")) {
             if (isLandscape(container)) {
@@ -181,7 +181,7 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
     }
 
     private StructurizrArchitectureSnapshot.InterfaceDraft interfaceOf(JsonNode component, String interfaceCode,
-            JsonNode root, List<ArtifactNotice> notices) {
+                                                                       JsonNode root, List<ArtifactNotice> notices) {
         JsonNode properties = component.path("properties");
         StructurizrArchitectureSnapshot.InterfaceDraft draft = new StructurizrArchitectureSnapshot.InterfaceDraft();
         draft.setCode(interfaceCode);
@@ -197,7 +197,7 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
     }
 
     private List<StructurizrArchitectureSnapshot.MethodDraft> methodsOf(JsonNode component,
-            StructurizrArchitectureSnapshot.InterfaceDraft iface, JsonNode root, List<ArtifactNotice> notices) {
+                                                                        StructurizrArchitectureSnapshot.InterfaceDraft iface, JsonNode root, List<ArtifactNotice> notices) {
         List<StructurizrArchitectureSnapshot.MethodDraft> methods = new ArrayList<>();
         String specification = iface.getSpecification();
         if (specification != null && !specification.isBlank()) {
@@ -219,7 +219,7 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
 
     /** SLA поверх методов — оба стиля fill_sla_methods: customElements по metadata.ID и properties компонента. */
     private void applySla(JsonNode component, JsonNode root,
-            List<StructurizrArchitectureSnapshot.MethodDraft> methods, String interfaceCode) {
+                          List<StructurizrArchitectureSnapshot.MethodDraft> methods, String interfaceCode) {
         Map<String, String> slaByMethodName = new LinkedHashMap<>();
 
         String componentId = textOrNull(component, "id");
@@ -257,7 +257,7 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
     }
 
     private void applySlaEntry(String methodName, String value,
-            List<StructurizrArchitectureSnapshot.MethodDraft> methods) {
+                               List<StructurizrArchitectureSnapshot.MethodDraft> methods) {
         Map<String, String> parsed = StructurizrParsingUtils.parseSlaProperties(value);
         StructurizrArchitectureSnapshot.MethodDraft method = methods.stream()
                 .filter(existing -> existing.getName() != null && existing.getName().equalsIgnoreCase(methodName))
@@ -287,16 +287,22 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
     /**
      * Поправка capability, как в check_api перед publish_system_relations: implements остаётся, если он есть
      * в ответственности продукта; подменяется на {мнемоника}.{implements}, если там есть такой код; иначе снимается.
+     * Сравнение с responsibility без учёта регистра, префикс — по alias продукта.
      */
     private void applyCapabilityFix(StructurizrArchitectureSnapshot snapshot, String mnemonic,
-            List<ArtifactNotice> notices) {
+                                    List<ArtifactNotice> notices) {
         Set<String> responsibility;
+        String canonicalMnemonic = mnemonic;
         try {
             ProductSummary product = productServiceClient.getProductInfo(mnemonic)
                     .orElseThrow(() -> new IllegalStateException("Продукт не найден в fdm-products: " + mnemonic));
+            if (product.getAlias() != null && !product.getAlias().isBlank()) {
+                canonicalMnemonic = product.getAlias().strip();
+            }
             responsibility = new HashSet<>(capabilityServiceClient.fetchResponsibilityCodes(product.getId()));
         } catch (Exception e) {
             log.warn("Поправка implements не выполнена для {}: {}", mnemonic, e.getMessage());
+            prefixShortCapabilityCodes(snapshot, canonicalMnemonic);
             notices.add(warning(NOTICE_CAPABILITY_SKIPPED,
                     "Поправка implements не выполнена, коды остаются как в workspace: " + e.getMessage(), mnemonic));
             return;
@@ -304,24 +310,66 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
 
         for (StructurizrArchitectureSnapshot.ContainerDraft container : snapshot.getContainers()) {
             for (StructurizrArchitectureSnapshot.InterfaceDraft iface : container.getInterfaces()) {
-                iface.setCapabilityCode(fixCapabilityCode(iface.getCapabilityCode(), mnemonic, responsibility));
+                iface.setCapabilityCode(fixCapabilityCode(iface.getCapabilityCode(), canonicalMnemonic, responsibility));
                 for (StructurizrArchitectureSnapshot.MethodDraft method : iface.getMethods()) {
-                    method.setCapabilityCode(fixCapabilityCode(method.getCapabilityCode(), mnemonic, responsibility));
+                    method.setCapabilityCode(fixCapabilityCode(method.getCapabilityCode(), canonicalMnemonic, responsibility));
                 }
             }
         }
+    }
+
+    /** Коды без точки дополняются префиксом мнемоники. */
+    static void prefixShortCapabilityCodes(StructurizrArchitectureSnapshot snapshot, String mnemonic) {
+        if (snapshot == null || mnemonic == null || mnemonic.isBlank()) {
+            return;
+        }
+        for (StructurizrArchitectureSnapshot.ContainerDraft container : snapshot.getContainers()) {
+            for (StructurizrArchitectureSnapshot.InterfaceDraft iface : container.getInterfaces()) {
+                iface.setCapabilityCode(ensurePrefixed(iface.getCapabilityCode(), mnemonic));
+                for (StructurizrArchitectureSnapshot.MethodDraft method : iface.getMethods()) {
+                    method.setCapabilityCode(ensurePrefixed(method.getCapabilityCode(), mnemonic));
+                }
+            }
+        }
+    }
+
+    static String ensurePrefixed(String code, String mnemonic) {
+        if (code == null || code.isBlank() || mnemonic == null || mnemonic.isBlank()) {
+            return code == null || code.isBlank() ? null : code.strip();
+        }
+        String trimmed = code.strip();
+        if (trimmed.contains(".")) {
+            return trimmed;
+        }
+        return mnemonic.strip() + "." + trimmed;
     }
 
     static String fixCapabilityCode(String code, String mnemonic, Set<String> responsibility) {
         if (code == null || code.isBlank()) {
             return null;
         }
-        if (responsibility.contains(code)) {
-            return code;
+        String trimmed = code.strip();
+        String matched = findResponsibilityCode(responsibility, trimmed);
+        if (matched != null) {
+            return matched;
         }
-        String prefixed = mnemonic + "." + code;
-        if (responsibility.contains(prefixed)) {
-            return prefixed;
+        if (mnemonic != null && !mnemonic.isBlank()) {
+            matched = findResponsibilityCode(responsibility, mnemonic.strip() + "." + trimmed);
+            if (matched != null) {
+                return matched;
+            }
+        }
+        return null;
+    }
+
+    static String findResponsibilityCode(Set<String> responsibility, String code) {
+        if (responsibility == null || code == null) {
+            return null;
+        }
+        for (String item : responsibility) {
+            if (item != null && item.equalsIgnoreCase(code)) {
+                return item;
+            }
         }
         return null;
     }
@@ -381,9 +429,9 @@ public class StructurizrArchitectureTransformer implements ArtifactTransformer {
      * записываются технологии его собственного поля technology по тем же правилам.
      */
     private List<StructurizrArchitectureSnapshot.TechnologyDraft> technologiesOf(JsonNode system,
-            List<StructurizrArchitectureSnapshot.ContainerDraft> containers,
-            Map<StructurizrArchitectureSnapshot.ContainerDraft, String> technologyFields,
-            List<ArtifactNotice> notices) {
+                                                                                 List<StructurizrArchitectureSnapshot.ContainerDraft> containers,
+                                                                                 Map<StructurizrArchitectureSnapshot.ContainerDraft, String> technologyFields,
+                                                                                 List<ArtifactNotice> notices) {
         List<TechradarServiceClient.TechEntry> catalog;
         try {
             catalog = techradarServiceClient.fetchAllTech();

@@ -193,6 +193,98 @@ class StructurizrArchitectureTransformerTest {
     }
 
     @Test
+    @DisplayName("fixCapabilityCode: короткий tc=0009 находится без учёта регистра мнемоники")
+    void shortMethodTcMatchedIgnoreCase() {
+        Set<String> responsibility = Set.of("FDMSHOWCASEAPP.0009", "FDMSHOWCASEAPP.0012");
+        assertThat(StructurizrArchitectureTransformer.fixCapabilityCode(
+                "0009", "fdmshowcaseapp", responsibility)).isEqualTo("FDMSHOWCASEAPP.0009");
+        assertThat(StructurizrArchitectureTransformer.fixCapabilityCode(
+                "FDMSHOWCASEAPP.0012", "fdmshowcaseapp", responsibility)).isEqualTo("FDMSHOWCASEAPP.0012");
+    }
+
+    @Test
+    @DisplayName("Один документ: ТС на методе (0009) и на интерфейсе (0012) — метод сохраняет свою")
+    void methodTcSurvivesWhenInterfaceHasDifferentTc() throws Exception {
+        when(capabilityServiceClient.fetchResponsibilityCodes("66")).thenReturn(List.of(
+                "MAPIC.0009", "MAPIC.0012"));
+        specServer.expect(requestTo(SPEC_URL)).andRespond(withStatus(HttpStatus.OK)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"paths\":{\"/diagram/elements\":{\"get\":{\"summary\":\"x\"}}}}"));
+
+        String workspace = workspaceOf("""
+                {
+                  "id": "12", "name": "App", "properties": { "external_name": "app" },
+                  "components": [
+                    { "id": "34", "name": "Graph API",
+                      "properties": {
+                        "type": "api", "external_name": "graph-api", "protocol": "rest",
+                        "api_url": "%s",
+                        "tc": "MAPIC.0012",
+                        "GET /diagram/elements": "rps=27;latency=100;error_rate=1.00;tc=0009"
+                      } }
+                  ]
+                }
+                """.formatted(SPEC_URL));
+        StructurizrArchitectureSnapshot snapshot = transform(workspace);
+
+        StructurizrArchitectureSnapshot.InterfaceDraft iface =
+                snapshot.getContainers().get(0).getInterfaces().get(0);
+        assertThat(iface.getCapabilityCode()).isEqualTo("MAPIC.0012");
+        assertThat(iface.getMethods()).singleElement().satisfies(method -> {
+            assertThat(method.getName()).isEqualTo("GET /diagram/elements");
+            assertThat(method.getCapabilityCode()).isEqualTo("MAPIC.0009");
+            assertThat(method.getRps()).isEqualTo(27.0);
+        });
+    }
+
+    @Test
+    @DisplayName("artifactUid в другом регистре не должен стирать method TC из responsibility")
+    void lowercaseArtifactUidKeepsMethodTc() throws Exception {
+        ProductSummary product = new ProductSummary();
+        product.setId("66");
+        product.setAlias("FDMSHOWCASEAPP");
+        when(productServiceClient.getProductInfo("fdmshowcaseapp")).thenReturn(Optional.of(product));
+        when(capabilityServiceClient.fetchResponsibilityCodes("66")).thenReturn(List.of(
+                "FDMSHOWCASEAPP.0009", "FDMSHOWCASEAPP.0012"));
+        specServer.expect(requestTo(SPEC_URL)).andRespond(withStatus(HttpStatus.OK)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"paths\":{\"/diagram/elements\":{\"get\":{}}}}"));
+
+        String workspace = """
+                {
+                  "configuration": {},
+                  "model": {
+                    "properties": { "workspace_cmdb": "FDMSHOWCASEAPP" },
+                    "softwareSystems": [ {
+                      "id": "1", "name": "App",
+                      "properties": { "cmdb": "FDMSHOWCASEAPP" },
+                      "containers": [ {
+                        "id": "10", "name": "C", "properties": { "external_name": "c" },
+                        "components": [ {
+                          "id": "34", "name": "API",
+                          "properties": {
+                            "type": "api", "external_name": "api", "protocol": "rest",
+                            "api_url": "%s",
+                            "tc": "FDMSHOWCASEAPP.0012",
+                            "GET /diagram/elements": "rps=1;latency=1;error_rate=0;tc=0009"
+                          }
+                        } ]
+                      } ]
+                    } ]
+                  },
+                  "views": {}
+                }
+                """.formatted(SPEC_URL);
+
+        TransformResult result = transformer.transform("fdmshowcaseapp", workspace, StageContext.empty());
+        StructurizrArchitectureSnapshot snapshot = (StructurizrArchitectureSnapshot) result.snapshot();
+        StructurizrArchitectureSnapshot.InterfaceDraft iface =
+                snapshot.getContainers().get(0).getInterfaces().get(0);
+        assertThat(iface.getCapabilityCode()).isEqualTo("FDMSHOWCASEAPP.0012");
+        assertThat(iface.getMethods().get(0).getCapabilityCode()).isEqualTo("FDMSHOWCASEAPP.0009");
+    }
+
+    @Test
     @DisplayName("Компонент type=capability без parents не входит в снимок")
     void capabilityWithoutParentsExcluded() throws Exception {
         String workspace = workspaceOf("""
@@ -257,7 +349,7 @@ class StructurizrArchitectureTransformerTest {
     }
 
     @Test
-    @DisplayName("Недоступный capability не роняет трансформацию, коды остаются как в workspace")
+    @DisplayName("Недоступный capability не роняет трансформацию, короткие коды префиксуются мнемоникой")
     void capabilityUnavailableKeepsWorkspaceCodes() throws Exception {
         when(capabilityServiceClient.fetchResponsibilityCodes(any()))
                 .thenThrow(new IllegalStateException("capability недоступен"));
@@ -270,7 +362,8 @@ class StructurizrArchitectureTransformerTest {
         TransformResult result = transformer.transform(MNEMONIC, workspace, StageContext.empty());
 
         StructurizrArchitectureSnapshot snapshot = (StructurizrArchitectureSnapshot) result.snapshot();
-        assertThat(snapshot.getContainers().get(0).getInterfaces().get(0).getCapabilityCode()).isEqualTo("checkout");
+        assertThat(snapshot.getContainers().get(0).getInterfaces().get(0).getCapabilityCode())
+                .isEqualTo("MAPIC.checkout");
         assertThat(result.notices())
                 .anyMatch(notice -> StructurizrArchitectureTransformer.NOTICE_CAPABILITY_SKIPPED.equals(notice.code()));
     }
