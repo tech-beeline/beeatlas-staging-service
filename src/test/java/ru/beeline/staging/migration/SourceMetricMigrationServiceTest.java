@@ -12,6 +12,7 @@ import ru.beeline.staging.client.ProductServiceClient;
 import ru.beeline.staging.client.SourceMetricClient;
 import ru.beeline.staging.product.dto.ContainerByCodeSummary;
 import ru.beeline.staging.product.dto.ContainerMetricDto;
+import ru.beeline.staging.product.dto.ContainerWithInterfacesSummary;
 import ru.beeline.staging.product.dto.InterfaceMetricDto;
 import ru.beeline.staging.product.dto.ProductAliasSummary;
 import ru.beeline.staging.product.dto.ProductInterfaceSummary;
@@ -64,17 +65,15 @@ class SourceMetricMigrationServiceTest {
     void migratesSupportedEntities() {
         when(sparxRepository.findAll()).thenReturn(List.of(
                 row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT),
-                row(2, "billing", "C4_Container", null, URL_CONTAINER),
-                row(3, "pay-api", null, "Interface", URL_INTERFACE),
+                row(2, "billing.beeatlas", "C4_Container", null, URL_CONTAINER),
+                row(3, "pay-api.billing.beeatlas", null, "Interface", URL_INTERFACE),
                 row(4, "legacy", null, "Class", "https://grafana.example/d/legacy/x")));
 
         when(sourceMetricClient.fetchAll()).thenReturn(empty(), afterMigration());
         when(productServiceClient.getByAliases(anyList())).thenReturn(List.of(productAlias(10, "beeatlas")));
-        when(productServiceClient.getContainersByCodes(anyList()))
-                .thenReturn(List.of(container(20, "billing")));
         when(productServiceClient.listProducts()).thenReturn(List.of(product("beeatlas")));
-        when(productServiceClient.listInterfacesByProduct("beeatlas"))
-                .thenReturn(List.of(interfaceSummary(30, "pay-api")));
+        when(productServiceClient.listContainersByProduct("beeatlas"))
+                .thenReturn(List.of(containerWithInterfaces(20, "billing", 30, "pay-api")));
 
         SourceMetricMigrationReport report = service().migrate(false);
 
@@ -203,16 +202,17 @@ class SourceMetricMigrationServiceTest {
     }
 
     @Test
-    @DisplayName("Несколько fdm-сущностей с одним code — конфликт")
+    @DisplayName("Повторяющийся GUID-интерфейс в нескольких продуктах fdm-products даёт конфликт")
     void detectsAmbiguousTarget() {
+        String guid = "{51E9F1DE-A82E-4ac5-BB1A-9A6C5D90BF41}";
         when(sparxRepository.findAll()).thenReturn(List.of(
-                row(1, "pay-api", null, "Interface", URL_INTERFACE)));
+                row(1, guid, null, "Interface", URL_INTERFACE)));
         when(sourceMetricClient.fetchAll()).thenReturn(empty());
         when(productServiceClient.listProducts()).thenReturn(List.of(product("product-one"), product("product-two")));
         when(productServiceClient.listInterfacesByProduct("product-one"))
-                .thenReturn(List.of(interfaceSummary(30, "pay-api")));
+                .thenReturn(List.of(interfaceSummary(30, guid)));
         when(productServiceClient.listInterfacesByProduct("product-two"))
-                .thenReturn(List.of(interfaceSummary(31, "pay-api")));
+                .thenReturn(List.of(interfaceSummary(31, guid)));
 
         SourceMetricMigrationReport report = service().migrate(true);
 
@@ -290,11 +290,12 @@ class SourceMetricMigrationServiceTest {
     void continuesWhenProductLookupFails() {
         when(sparxRepository.findAll()).thenReturn(List.of(
                 row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT),
-                row(2, "billing", "C4_Container", null, URL_CONTAINER)));
+                row(2, "billing.beeatlas", "C4_Container", null, URL_CONTAINER)));
         when(sourceMetricClient.fetchAll()).thenReturn(empty());
+        when(productServiceClient.listProducts()).thenReturn(List.of(product("beeatlas")));
         when(productServiceClient.getByAliases(anyList())).thenThrow(new IllegalStateException("lookup down"));
-        when(productServiceClient.getContainersByCodes(anyList()))
-                .thenReturn(List.of(container(20, "billing")));
+        when(productServiceClient.listContainersByProduct("beeatlas"))
+                .thenReturn(List.of(containerWithInterfaces(20, "billing", 30, "unused")));
 
         SourceMetricMigrationReport report = service().migrate(true);
 
@@ -310,17 +311,17 @@ class SourceMetricMigrationServiceTest {
     }
 
     @Test
-    @DisplayName("Ошибка lookup одного продукта не мешает остальным интерфейсам")
+    @DisplayName("Ошибка lookup одного продукта не блокирует интерфейсы другого продукта")
     void continuesWhenOneInterfaceLookupFails() {
         when(sparxRepository.findAll()).thenReturn(List.of(
-                row(1, "iface-one", null, "Interface", URL_INTERFACE),
-                row(2, "iface-two", null, "Interface", URL_INTERFACE)));
+                row(1, "iface-one.container-one.product-one", null, "Interface", URL_INTERFACE),
+                row(2, "iface-two.container-two.product-two", null, "Interface", URL_INTERFACE)));
         when(sourceMetricClient.fetchAll()).thenReturn(empty());
         when(productServiceClient.listProducts()).thenReturn(List.of(product("product-one"), product("product-two")));
-        when(productServiceClient.listInterfacesByProduct("product-one"))
-                .thenThrow(new IllegalStateException("interface lookup down"));
-        when(productServiceClient.listInterfacesByProduct("product-two"))
-                .thenReturn(List.of(interfaceSummary(30, "iface-one")));
+        when(productServiceClient.listContainersByProduct("product-one"))
+                .thenThrow(new IllegalStateException("container lookup down"));
+        when(productServiceClient.listContainersByProduct("product-two"))
+                .thenReturn(List.of(containerWithInterfaces(20, "container-two", 30, "iface-two")));
 
         SourceMetricMigrationReport report = service().migrate(true);
 
@@ -329,14 +330,99 @@ class SourceMetricMigrationServiceTest {
                 assertThat(error.getStage()).isEqualTo("INTERFACE_LOOKUP"));
         assertThat(report.getItems()).filteredOn(item -> "SKIP_LOOKUP_FAILED".equals(item.getStatus()))
                 .singleElement()
-                .satisfies(item -> assertThat(item.getUid()).isEqualTo("iface-two"));
+                .satisfies(item -> assertThat(item.getUid()).isEqualTo("iface-one.container-one.product-one"));
         assertThat(report.getItems()).filteredOn(item -> "PLANNED".equals(item.getOutcome()))
                 .singleElement()
-                .satisfies(item -> assertThat(item.getUid()).isEqualTo("iface-one"));
+                .satisfies(item -> assertThat(item.getUid()).isEqualTo("iface-two.container-two.product-two"));
     }
 
     @Test
-    @DisplayName("Ошибка PUT не прерывает миграцию, остальные записи выполняются")
+    @DisplayName("Одинаковый interface code в разных контейнерах разрешается по container code")
+    void resolvesInterfaceByContainer() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, "rnc_interface_external_balance_transfer.rnc_api_facade.rnc",
+                        null, "Interface", URL_INTERFACE),
+                row(2, "rnc_interface_external_balance_transfer.rnc_kafka_facade.rnc",
+                        null, "Interface", URL_INTERFACE)));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+        when(productServiceClient.listProducts()).thenReturn(List.of(product("rnc")));
+        when(productServiceClient.listContainersByProduct("rnc")).thenReturn(List.of(
+                containerWithInterfaces(4113, "rnc_api_facade", 3453,
+                        "rnc_interface_external_balance_transfer"),
+                containerWithInterfaces(4112, "rnc_kafka_facade", 3451,
+                        "rnc_interface_external_balance_transfer")));
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.getSummary())
+                .containsEntry("create", 2)
+                .containsEntry("skipConflict", 0);
+        assertThat(report.getItems()).filteredOn(item -> "CREATE".equals(item.getStatus()))
+                .extracting(SourceMetricMigrationItem::getTargetId)
+                .containsExactlyInAnyOrder(3451L, 3453L);
+    }
+
+    @Test
+    @DisplayName("GUID-интерфейс, совпадающий по URL с контейнером, получает SKIP_CROSS_LEVEL")
+    void marksCrossLevelContainer() {
+        String guid = "{F1C7C365-EBCE-4863-B98F-3CBB6A580500}";
+        String url = "https://grafana.example/d/sapi/sapi";
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, guid, null, "Interface", url)));
+
+        SourceMetricDto current = new SourceMetricDto();
+        ContainerMetricDto container = new ContainerMetricDto();
+        container.setId(4967L);
+        container.setCode("sapi.comverse");
+        container.setSourceMetric(url);
+        current.setContainers(List.of(container));
+        when(sourceMetricClient.fetchAll()).thenReturn(current);
+        when(productServiceClient.listProducts()).thenReturn(List.of(product("comverse")));
+        when(productServiceClient.listInterfacesByProduct("comverse")).thenReturn(List.of());
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.getSummary()).containsEntry("skipCrossLevel", 1);
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("SKIP_CROSS_LEVEL");
+                    assertThat(item.getReason()).contains("sapi.comverse");
+                });
+    }
+
+    @Test
+    @DisplayName("Текущий GUID-интерфейс не дублируется при добавлении current state")
+    void guidCurrentTargetIsNotDuplicated() {
+        String guid = "{9DA0D6E1-7953-49e9-A833-0CF7EF06D053}";
+        String url = "https://grafana.example/d/abc/x";
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(1, guid, null, "Interface", url)));
+
+        SourceMetricDto current = new SourceMetricDto();
+        InterfaceMetricDto anInterface = new InterfaceMetricDto();
+        anInterface.setId(6722L);
+        anInterface.setCode(guid);
+        anInterface.setSourceMetric(url);
+        current.setInterfaces(List.of(anInterface));
+        when(sourceMetricClient.fetchAll()).thenReturn(current);
+        when(productServiceClient.listProducts()).thenReturn(List.of(product("cmd_on")));
+        when(productServiceClient.listInterfacesByProduct("cmd_on"))
+                .thenReturn(List.of(interfaceSummary(6722, guid)));
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.getSummary())
+                .containsEntry("unchanged", 1)
+                .containsEntry("skipConflict", 0);
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("UNCHANGED");
+                    assertThat(item.getTargetId()).isEqualTo(6722L);
+                });
+    }
+
+    @Test
+    @DisplayName("Ошибка PUT по одной сущности не останавливает миграцию остальных")
     void continuesWhenOneWriteFails() {
         when(sparxRepository.findAll()).thenReturn(List.of(
                 row(1, "beeatlas", "softwareSystem", null, URL_PRODUCT),
@@ -422,6 +508,85 @@ class SourceMetricMigrationServiceTest {
         verify(sourceMetricClient, never()).updateSourceMetric(anyString(), anyLong(), anyString());
     }
 
+    @Test
+    @DisplayName("GUID-конфликт разрешается по EA context product")
+    void resolvesGuidConflictByEaContextProduct() {
+        String guid = "{E4812B95-F6BF-4d79-B2D5-0656DFF169BB}";
+        SourceMetricRow eaRow = row(162217, guid, null, "Interface",
+                "https://grafana.example/d/opensearch-inac?orgId=1");
+        eaRow.setContextPackageName("CT.BILLING.FTTB");
+        when(sparxRepository.findAll()).thenReturn(List.of(eaRow));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+        when(productServiceClient.listProducts()).thenReturn(List.of(
+                product("ct.billing.fttb"), product("comverse")));
+        when(productServiceClient.listInterfacesByProduct("ct.billing.fttb"))
+                .thenReturn(List.of(interfaceSummary(6956, guid)));
+        when(productServiceClient.listInterfacesByProduct("comverse"))
+                .thenReturn(List.of(interfaceSummary(6731, guid)));
+        when(productServiceClient.listContainersByProduct("ct.billing.fttb"))
+                .thenReturn(List.of());
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.getSummary())
+                .containsEntry("create", 1)
+                .containsEntry("skipConflict", 0);
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("CREATE");
+                    assertThat(item.getTargetId()).isEqualTo(6956L);
+                });
+    }
+
+    @Test
+    @DisplayName("GUID без точного совпадения предлагает контейнер из EA context product")
+    void marksCrossLevelByEaContextContainer() {
+        String guid = "{51E9F1DE-A82E-4ac5-BB1A-9A6C5D90BF41}";
+        SourceMetricRow eaRow = row(149084, guid, null, "Interface",
+                "https://grafana.example/d/opensearch-usss?orgId=1");
+        eaRow.setContextComponentName("USSS");
+        when(sparxRepository.findAll()).thenReturn(List.of(eaRow));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+        when(productServiceClient.listProducts()).thenReturn(List.of(product("usss")));
+        when(productServiceClient.listInterfacesByProduct("usss")).thenReturn(List.of());
+        when(productServiceClient.listContainersByProduct("usss"))
+                .thenReturn(List.of(containerWithInterfaces(4153, "ext_usss_apigateway")));
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.getSummary()).containsEntry("skipCrossLevel", 1);
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("SKIP_CROSS_LEVEL");
+                    assertThat(item.getTargetId()).isEqualTo(4153L);
+                    assertThat(item.getReason()).contains("ext_usss_apigateway");
+                });
+    }
+
+    @Test
+    @DisplayName("При неоднозначном decomposed-коде предпочитается точное совпадение регистра")
+    void prefersCaseSensitiveDecomposedInterface() {
+        when(sparxRepository.findAll()).thenReturn(List.of(
+                row(291920, "scccd.sc-operations.sc", null, "Interface", URL_INTERFACE)));
+        when(sourceMetricClient.fetchAll()).thenReturn(empty());
+        when(productServiceClient.listProducts()).thenReturn(List.of(product("sc")));
+        when(productServiceClient.listContainersByProduct("sc")).thenReturn(List.of(
+                containerWithInterfaces(5000, "sc-operations",
+                        interfaceSummary(4007, "scccd"),
+                        interfaceSummary(3531, "scCCD"))));
+
+        SourceMetricMigrationReport report = service().migrate(true);
+
+        assertThat(report.getSummary())
+                .containsEntry("create", 1)
+                .containsEntry("skipConflict", 0);
+        assertThat(report.getItems()).singleElement()
+                .satisfies(item -> {
+                    assertThat(item.getStatus()).isEqualTo("CREATE");
+                    assertThat(item.getTargetId()).isEqualTo(4007L);
+                });
+    }
+
     private SourceMetricRow row(long id, String uid, String stereotype, String objectType, String url) {
         return SourceMetricRow.builder()
                 .objectId(id)
@@ -446,6 +611,21 @@ class SourceMetricMigrationServiceTest {
         ContainerByCodeSummary container = new ContainerByCodeSummary();
         container.setId(id);
         container.setCode(code);
+        return container;
+    }
+
+    private ContainerWithInterfacesSummary containerWithInterfaces(int containerId, String containerCode,
+                                                                   int interfaceId, String interfaceCode) {
+        return containerWithInterfaces(containerId, containerCode,
+                interfaceSummary(interfaceId, interfaceCode));
+    }
+
+    private ContainerWithInterfacesSummary containerWithInterfaces(int containerId, String containerCode,
+                                                                   ProductInterfaceSummary... interfaces) {
+        ContainerWithInterfacesSummary container = new ContainerWithInterfacesSummary();
+        container.setId(containerId);
+        container.setCode(containerCode);
+        container.setInterfaces(List.of(interfaces));
         return container;
     }
 

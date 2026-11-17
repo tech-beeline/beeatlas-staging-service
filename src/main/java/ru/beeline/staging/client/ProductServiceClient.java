@@ -11,6 +11,7 @@ import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 import ru.beeline.staging.product.dto.ContainerByCodeSummary;
+import ru.beeline.staging.product.dto.ContainerWithInterfacesSummary;
 import ru.beeline.staging.product.dto.OperationSearchResponse;
 import ru.beeline.staging.product.dto.ProductAliasSummary;
 import ru.beeline.staging.product.dto.ProductInterfaceSummary;
@@ -97,16 +98,33 @@ public class ProductServiceClient {
     }
 
     public List<ProductInterfaceSummary> listInterfacesByProduct(String alias) {
+        String productAlias = alias == null ? "" : alias.trim();
         String url = UriComponentsBuilder.fromHttpUrl(baseUrl + "/api/v1/product/{alias}/interface/arch")
-                .buildAndExpand(alias)
+                .buildAndExpand(productAlias)
                 .toUriString();
-        log.info("Fetching product interfaces: alias={} url={}", alias, url);
+        log.info("Fetching product interfaces: alias={} url={}", productAlias, url);
         try {
             ProductInterfaceSummary[] interfaces = restTemplate.getForObject(url, ProductInterfaceSummary[].class);
             return interfaces != null ? List.of(interfaces) : List.of();
         } catch (Exception e) {
-            throw new IllegalStateException("Failed to fetch product interfaces: alias=" + alias
-                    + " url=" + url + " — " + e.getMessage(), e);
+            throw new IllegalStateException("Failed to fetch product interfaces: alias=" + productAlias
+                    + " url=" + url + " - " + e.getMessage(), e);
+        }
+    }
+
+    public List<ContainerWithInterfacesSummary> listContainersByProduct(String alias) {
+        String productAlias = alias == null ? "" : alias.trim();
+        String url = UriComponentsBuilder.fromHttpUrl(baseUrl + "/api/v1/product/{alias}/container")
+                .buildAndExpand(productAlias)
+                .toUriString();
+        log.info("Fetching product containers: alias={} url={}", productAlias, url);
+        try {
+            ContainerWithInterfacesSummary[] containers =
+                    restTemplate.getForObject(url, ContainerWithInterfacesSummary[].class);
+            return containers != null ? List.of(containers) : List.of();
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to fetch product containers: alias=" + productAlias
+                    + " url=" + url + " - " + e.getMessage(), e);
         }
     }
 

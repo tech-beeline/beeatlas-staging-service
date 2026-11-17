@@ -22,4 +22,8 @@ public class SourceMetricRow {
     private String objectType;
     private String uid;
     private String apiMetricTemplate;
+    private String contextComponentName;
+    private String contextComponentAlias;
+    private String contextPackageName;
+    private String contextParentPackageName;
 }
