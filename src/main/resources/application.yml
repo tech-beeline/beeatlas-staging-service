@@ -32,6 +32,8 @@ integration:
     retry-count: ${INTEGRATION_GRAFANA_RETRY_COUNT:3}
     retry-delay-ms: ${INTEGRATION_GRAFANA_RETRY_DELAY_MS:1000}
     timeout-ms: ${INTEGRATION_GRAFANA_TIMEOUT_MS:15000}
+    server-url: ${INTEGRATION_GRAFANA_SERVER_URL:}
+    token: ${INTEGRATION_GRAFANA_TOKEN:}
   metric-queries-publish:
     retry-count: ${INTEGRATION_METRIC_QUERIES_PUBLISH_RETRY_COUNT:3}
     retry-delay-ms: ${INTEGRATION_METRIC_QUERIES_PUBLISH_RETRY_DELAY_MS:1000}
@@ -57,9 +59,6 @@ staging:
       report-dir: ${STAGING_MIGRATION_SOURCE_METRIC_REPORT_DIR:${java.io.tmpdir}/beeatlas/source-metric-migration}
   manual-run:
     max-active-per-user: ${STAGING_MANUAL_RUN_MAX_ACTIVE_PER_USER:3}
-  grafana:
-    url: ${STAGING_GRAFANA_URL:}
-    token: ${STAGING_GRAFANA_TOKEN:}
   executor:
     resume-poll-interval-ms: 5000  # PipelineResumeScheduler: how often abandoned/interrupted runs are picked back up
     lease-duration-ms: 300000      # 5 min — how long a claim on a run is held before it's considered abandoned
