@@ -180,6 +180,18 @@ class MetricQueriesValidatorTest {
                         "metric_queries.validation.metadata.empty_name");
     }
 
+    @Test
+    @DisplayName("discovered-interface — допустимый entity_type")
+    void acceptsDiscoveredInterfaceEntityType() throws Exception {
+        ValidateResult result = validate("""
+                {"sourceMetadata":{"entity_type":"discovered-interface","name":"Call","apiMetricTemplateUrl":"https://grafana/d/abc/x"},
+                 "grafanaDashboard":{"dashboard":{"panels":[]}}}
+                """);
+
+        assertThat(result.notices()).extracting(ArtifactNotice::code)
+                .doesNotContain("metric_queries.validation.metadata.invalid_entity_type");
+    }
+
     private ValidateResult validate(String raw) throws Exception {
         JsonNode root = objectMapper.readTree(raw);
         if (root.isObject() && !root.has("sourceMetadata")) {

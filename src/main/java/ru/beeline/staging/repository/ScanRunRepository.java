@@ -20,6 +20,7 @@ import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 @Repository
 public class ScanRunRepository {
@@ -49,6 +50,11 @@ public class ScanRunRepository {
                 FROM cte_scans s
                 JOIN staging.source_artifacts sa ON sa.last_seen_scan_run_id = s.id
                 WHERE sa.last_run_id IS NOT NULL
+                UNION
+                SELECT s.id, elem.child_id::bigint
+                FROM cte_scans s
+                JOIN staging.pipeline_runs scan ON scan.id = s.id
+                CROSS JOIN LATERAL jsonb_array_elements_text(scan.child_run_ids) AS elem(child_id)
             ), cte_durations AS (
                 SELECT
                     sr.scan_id,
@@ -72,6 +78,24 @@ public class ScanRunRepository {
                 COALESCE(d.running_started_at_ms, 0) AS running_started_at_ms,
             """;
 
+    static final String DISPLAY_IN_PROGRESS = "in_progress";
+    static final String DISPLAY_COMPLETED_WITH_BLOCKED = "completed_with_blocked";
+    static final String DISPLAY_COMPLETED_WITH_ERRORS = "completed_with_errors";
+
+    private static final Set<String> TERMINAL_CHILD_STATUSES =
+            Set.of("completed", "failed", "cancelled", "completed_without_publish");
+
+    private static String blockedCountColumn(String scanIdExpr) {
+        return """
+                    COALESCE((
+                        SELECT (l.summary_json->>'blockedCount')::bigint
+                        FROM staging.pipeline_stage_logs l
+                        WHERE l.run_id = %s AND l.stage_name = 'pre-adapter'
+                        ORDER BY l.id DESC
+                        LIMIT 1), 0) as blocked_count
+                """.formatted(scanIdExpr);
+    }
+
     private static final String SELECT_SCAN_RUNS = """
             WITH cte_scans AS (
                 SELECT
@@ -93,8 +117,15 @@ public class ScanRunRepository {
                 SELECT
                     s.id, r.status, count(*) as cnt
                 FROM cte_scans s
-                JOIN staging.source_artifacts sa ON sa.last_seen_scan_run_id = s.id
-                JOIN staging.pipeline_runs r ON r.id = sa.last_run_id
+                CROSS JOIN LATERAL (
+                    SELECT sa.last_run_id AS run_id
+                    FROM staging.source_artifacts sa
+                    WHERE sa.last_seen_scan_run_id = s.id
+                    UNION
+                    SELECT elem.child_id::bigint
+                    FROM jsonb_array_elements_text(s.child_run_ids) AS elem(child_id)
+                ) child_run
+                JOIN staging.pipeline_runs r ON r.id = child_run.run_id
                 GROUP BY s.id, r.status
             ), cte_childs_snapshot AS (
                 SELECT
@@ -123,7 +154,8 @@ public class ScanRunRepository {
                             'count', c.cnt
                         ))
                     FROM cte_childs_snapshot c
-                    WHERE c.id=s.id) as child_stats_snapshot
+                    WHERE c.id=s.id) as child_stats_snapshot,
+            """ + blockedCountColumn("s.id") + """
             FROM cte_scans s
             LEFT JOIN cte_durations d ON d.scan_id = s.id
             ORDER BY started_at DESC, s.id DESC
@@ -154,9 +186,15 @@ public class ScanRunRepository {
                     )
                     FROM (
                         SELECT pr.status, count(*) as cnt
-                        FROM staging.source_artifacts sa
-                        JOIN staging.pipeline_runs pr ON pr.id = sa.last_run_id
-                        WHERE sa.last_seen_scan_run_id = r.id
+                        FROM (
+                            SELECT sa.last_run_id AS run_id
+                            FROM staging.source_artifacts sa
+                            WHERE sa.last_seen_scan_run_id = r.id
+                            UNION
+                            SELECT elem.child_id::bigint
+                            FROM jsonb_array_elements_text(r.child_run_ids) AS elem(child_id)
+                        ) child_run
+                        JOIN staging.pipeline_runs pr ON pr.id = child_run.run_id
                         GROUP BY pr.status
                     ) child
                 ) as child_stats,
@@ -174,7 +212,8 @@ public class ScanRunRepository {
                         GROUP BY pr.status
                     ) child
                     WHERE r.child_run_ids IS NOT NULL
-                ) as child_stats_snapshot
+                ) as child_stats_snapshot,
+            """ + blockedCountColumn("r.id") + """
             FROM staging.pipeline_runs r
             JOIN staging.configurations c ON c.id = r.configuration_id
             JOIN staging.source_systems s ON s.id = c.source_system_id
@@ -208,19 +247,21 @@ public class ScanRunRepository {
         List<ScanRun> results = stagingJdbcTemplate.query(SELECT_SCAN_RUNS, (rs, rowNum) -> {
             List<ChildStat> childStats = parseChildStats(rs.getString("child_stats"));
             List<ChildStat> childStatsSnapshot = parseChildStats(rs.getString("child_stats_snapshot"));
+            long blockedCount = rs.getLong("blocked_count");
             String rowStatus = rs.getString("status");
             return new ScanRun(
                     rs.getLong("id"),
                     rs.getString("code"),
                     rs.getString("artifact_type"),
                     rowStatus,
-                    displayStatus(rowStatus, childStats),
+                    displayStatus(rowStatus, childStatsSnapshot, blockedCount),
                     rs.getString("source_name"),
                     rs.getTimestamp("started_at").toLocalDateTime(),
                     rs.getTimestamp("completed_at") != null ? rs.getTimestamp("completed_at").toLocalDateTime() : null,
                     durationMs(rs),
                     childStats,
-                    childStatsSnapshot
+                    childStatsSnapshot,
+                    blockedCount
             );
         }, artifactType, artifactType,
                 sourceName, sourceName,
@@ -236,19 +277,21 @@ public class ScanRunRepository {
         List<ScanRunDetails> results = stagingJdbcTemplate.query(SELECT_SCAN_DETAILS, (rs, rowNum) -> {
             List<ChildStat> childStats = parseChildStats(rs.getString("child_stats"));
             List<ChildStat> childStatsSnapshot = parseChildStats(rs.getString("child_stats_snapshot"));
+            long blockedCount = rs.getLong("blocked_count");
             String status = rs.getString("status");
             return new ScanRunDetails(
                     rs.getLong("id"),
                     rs.getString("code"),
                     rs.getString("artifact_type"),
                     status,
-                    displayStatus(status, childStats),
+                    displayStatus(status, childStatsSnapshot, blockedCount),
                     rs.getString("source_name"),
                     rs.getTimestamp("started_at").toLocalDateTime(),
                     rs.getTimestamp("completed_at") != null ? rs.getTimestamp("completed_at").toLocalDateTime() : null,
                     durationMs(rs),
                     childStats,
-                    childStatsSnapshot
+                    childStatsSnapshot,
+                    blockedCount
             );
         }, scanId, scanId);
 
@@ -263,15 +306,23 @@ public class ScanRunRepository {
         ).totalMs(LocalDateTime.now());
     }
 
-    private String displayStatus(String status, List<ChildStat> childStats) {
+    static String displayStatus(String status, List<ChildStat> childStatsSnapshot, long blockedCount) {
         if (!"completed".equals(status)) {
             return status;
         }
-        long total = childStats.stream().mapToLong(ChildStat::count).sum();
-        long terminal = childStats.stream()
-                .filter(cs -> "completed".equals(cs.status()) || "failed".equals(cs.status()))
+        long unfinished = childStatsSnapshot.stream()
+                .filter(cs -> !TERMINAL_CHILD_STATUSES.contains(cs.status()))
                 .mapToLong(ChildStat::count).sum();
-        return (total == 0 || terminal == total) ? "completed" : "in_progress";
+        if (unfinished > 0) {
+            return DISPLAY_IN_PROGRESS;
+        }
+        if (blockedCount > 0) {
+            return DISPLAY_COMPLETED_WITH_BLOCKED;
+        }
+        long failed = childStatsSnapshot.stream()
+                .filter(cs -> "failed".equals(cs.status()))
+                .mapToLong(ChildStat::count).sum();
+        return failed > 0 ? DISPLAY_COMPLETED_WITH_ERRORS : "completed";
     }
 
     private List<ChildStat> parseChildStats(String childStatsJson) {

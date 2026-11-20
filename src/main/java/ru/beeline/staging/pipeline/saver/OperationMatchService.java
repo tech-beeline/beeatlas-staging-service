@@ -37,6 +37,20 @@ public class OperationMatchService {
                                            Long rawDataRefId, Long batchId, String branch,
                                            Integer connectionOperationId, Integer connectionInterfaceId,
                                            Map<String, Object> matchedOperation) {
+        return matchOrCreate(uid, extUid, name, type, rps, latency, errorRate, description, returnType,
+                techCapabilityVersionId, ifaceVersionOrNull, jsonPointer, rawDataRefId, batchId, branch,
+                connectionOperationId, connectionInterfaceId, matchedOperation, null);
+    }
+
+    @Transactional
+    public OperationVersion matchOrCreate(String uid, String extUid, String name, String type,
+                                           Double rps, Double latency, Double errorRate,
+                                           String description, String returnType, Long techCapabilityVersionId,
+                                           InterfaceVersion ifaceVersionOrNull, String jsonPointer,
+                                           Long rawDataRefId, Long batchId, String branch,
+                                           Integer connectionOperationId, Integer connectionInterfaceId,
+                                           Map<String, Object> matchedOperation,
+                                           Map<String, Object> additionalAttrs) {
         boolean[] created = {false};
         OperationEntity entity = operationRepository.findByUid(uid).orElseGet(() -> {
             created[0] = true;
@@ -65,6 +79,7 @@ public class OperationMatchService {
         if (description != null) attrs.put("description", description);
         if (returnType != null) attrs.put("return_type", returnType);
         if (matchedOperation != null && !matchedOperation.isEmpty()) attrs.put("matched_operation", matchedOperation);
+        if (additionalAttrs != null) attrs.putAll(additionalAttrs);
         String jsonData = JsonDataValidator.toJsonData(attrs);
         JsonDataValidator.validate(jsonData);
         version.setJsonData(jsonData);

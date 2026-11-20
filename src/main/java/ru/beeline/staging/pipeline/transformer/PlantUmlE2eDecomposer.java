@@ -125,6 +125,10 @@ public class PlantUmlE2eDecomposer {
         }
     }
 
+    private static final class CallNodeState {
+        private int nextChildOrder = 1;
+    }
+
     private Map<String, CmdbAliasLookup.ResolvedParticipant> resolveParticipants(ParsedDiagram diagram) {
         Map<String, CmdbAliasLookup.ResolvedParticipant> byLookupKey =
                 cmdbAliasLookup.resolveAll(ParticipantLookup.keysOf(diagram));
@@ -203,7 +207,8 @@ public class PlantUmlE2eDecomposer {
         Map<String, E2ESequenceSnapshot.OperationDraft> operations = new LinkedHashMap<>();
         Map<String, String> activeOperationByLifeline = new HashMap<>();
         Map<String, Integer> excludedParentLineByLifeline = new HashMap<>();
-        Map<String, Integer> callOrderByCaller = new HashMap<>();
+        Map<String, CallNodeState> activeNodeByLifeline = new HashMap<>();
+        CallNodeState rootState = new CallNodeState();
 
         for (Call call : calls) {
             String fromAlias = call.message().fromAlias();
@@ -212,6 +217,7 @@ public class PlantUmlE2eDecomposer {
 
             if (call.receiver() == null) {
                 activeOperationByLifeline.remove(toAlias);
+                activeNodeByLifeline.remove(toAlias);
                 excludedParentLineByLifeline.put(toAlias, line);
                 continue;
             }
@@ -220,6 +226,7 @@ public class PlantUmlE2eDecomposer {
                 notices.add(notice(EXCLUDE, "warning", Map.of("elementRef", fromAlias + "->" + toAlias,
                         "line", line, "reason", "parent_excluded", "parentLine", excludedParentLine)));
                 activeOperationByLifeline.remove(toAlias);
+                activeNodeByLifeline.remove(toAlias);
                 excludedParentLineByLifeline.put(toAlias, excludedParentLine);
                 continue;
             }
@@ -254,8 +261,8 @@ public class PlantUmlE2eDecomposer {
             });
 
             String callerExtUid = activeOperationByLifeline.get(fromAlias);
-            String callerKey = callerExtUid == null ? "" : callerExtUid;
-            int callOrder = callOrderByCaller.merge(callerKey, 1, Integer::sum) - 1;
+            CallNodeState parentNode = activeNodeByLifeline.getOrDefault(fromAlias, rootState);
+            int callOrder = parentNode.nextChildOrder++;
 
             E2ESequenceSnapshot.OperationRelationDraft relation = new E2ESequenceSnapshot.OperationRelationDraft();
             relation.setCallerOperationExtUid(callerExtUid);
@@ -269,6 +276,7 @@ public class PlantUmlE2eDecomposer {
                     matchOf(call, match, matched)));
 
             activeOperationByLifeline.put(toAlias, operationExtUid);
+            activeNodeByLifeline.put(toAlias, new CallNodeState());
             excludedParentLineByLifeline.remove(toAlias);
         }
 

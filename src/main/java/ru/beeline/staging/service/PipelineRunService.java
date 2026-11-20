@@ -8,6 +8,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.beeline.staging.domain.ArtifactBatch;
@@ -40,6 +41,8 @@ public class PipelineRunService {
     private final MeterRegistry              meterRegistry;
 
     private static final List<String> DONE_STATUSES = List.of("completed", "cancelled", "completed_without_publish");
+    private static final List<String> TERMINAL_STATUSES = List.of(
+            "completed", "failed", "cancelled", "completed_without_publish");
 
     @Value("${staging.recovery.max-auto-retries:3}")
     private int maxAutoRetries;
@@ -258,15 +261,37 @@ public class PipelineRunService {
                 run.getConfigurationId(), run.getStartedAt(), resumeAttempts, abandoned, stage);
     }
 
+    /**
+     * @return true if the run was moved back to pending; false if skipped because another
+     *         active run already holds the same artifact_uid + artifact_type
+     */
     @Transactional
-    public void retryFailedRun(Long runId) {
+    public boolean retryFailedRun(Long runId) {
         PipelineRun run = runRepository.findById(runId)
                 .orElseThrow(() -> new NoSuchElementException("PipelineRun not found: " + runId));
         if (!"failed".equals(run.getStatus())) {
             throw new IllegalStateException("PipelineRun " + runId + " is not failed (status=" + run.getStatus() + ")");
         }
-        runRepository.markRetrying(runId);
+        if (run.getArtifactUid() != null) {
+            Optional<PipelineRun> active = runRepository
+                    .findFirstByArtifactUidAndArtifactTypeAndStatusNotInOrderByStartedAtDesc(
+                            run.getArtifactUid(), run.getArtifactType(), TERMINAL_STATUSES);
+            if (active.isPresent()) {
+                log.debug("Skip retry of pipelineRunId={} — active run {} already holds artifactUid={} artifactType={}",
+                        runId, active.get().getId(), run.getArtifactUid(), run.getArtifactType());
+                return false;
+            }
+        }
+        try {
+            runRepository.markRetrying(runId);
+        } catch (DataIntegrityViolationException e) {
+            log.debug("Skip retry of pipelineRunId={} — another active run for the same artifact won the race", runId);
+            return false;
+        }
+        // Manual retry gets the full auto-retry budget again: otherwise one failure re-blocks the run at once.
+        runRepository.resetRetryCount(runId);
         log.info("Retry requested for pipelineRunId={}", runId);
+        return true;
     }
 
     @Transactional

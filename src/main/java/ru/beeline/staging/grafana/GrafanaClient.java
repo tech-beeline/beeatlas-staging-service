@@ -31,8 +31,8 @@ public class GrafanaClient {
     private final long retryDelayMs;
 
     public GrafanaClient(@Qualifier("grafanaRestTemplate") RestTemplate restTemplate,
-                          @Value("${staging.grafana.url}") String baseUrl,
-                          @Value("${staging.grafana.token}") String token,
+                          @Value("${integration.grafana.server-url}") String baseUrl,
+                          @Value("${integration.grafana.token}") String token,
                           @Value("${integration.grafana.retry-count:3}") int retryCount,
                           @Value("${integration.grafana.retry-delay-ms:1000}") long retryDelayMs) {
         this.restTemplate = restTemplate;

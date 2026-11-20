@@ -30,6 +30,13 @@ public class ProductMatchService {
     @Transactional
     public ProductVersion matchOrCreate(String uid, String extUid, String name, String description, String author,
                                          String jsonPointer, Long rawDataRefId, Long batchId, String branch) {
+        return matchOrCreate(uid, extUid, name, description, author, null, jsonPointer, rawDataRefId, batchId, branch);
+    }
+
+    @Transactional
+    public ProductVersion matchOrCreate(String uid, String extUid, String name, String description, String author,
+                                         Map<String, Object> additionalAttrs,
+                                         String jsonPointer, Long rawDataRefId, Long batchId, String branch) {
         boolean[] created = {false};
         Product entity = productRepository.findByUid(uid).orElseGet(() -> {
             created[0] = true;
@@ -49,6 +56,7 @@ public class ProductMatchService {
         Map<String, Object> attrs = new HashMap<>();
         if (description != null) attrs.put("description", description);
         if (author != null) attrs.put("author", author);
+        if (additionalAttrs != null) attrs.putAll(additionalAttrs);
         String jsonData = JsonDataValidator.toJsonData(attrs);
         JsonDataValidator.validate(jsonData);
         version.setJsonData(jsonData);

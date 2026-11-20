@@ -16,4 +16,5 @@ public class SourceMetricDto {
     private List<ProductMetricDto> products = new ArrayList<>();
     private List<ContainerMetricDto> containers = new ArrayList<>();
     private List<InterfaceMetricDto> interfaces = new ArrayList<>();
+    private List<DiscoveredInterfaceMetricDto> discoveredInterfaces = new ArrayList<>();
 }

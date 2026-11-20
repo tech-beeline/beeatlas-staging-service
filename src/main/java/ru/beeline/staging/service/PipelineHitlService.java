@@ -23,6 +23,7 @@ import ru.beeline.staging.exception.PipelineRunBadRequestException;
 import ru.beeline.staging.exception.PipelineRunConflictException;
 import ru.beeline.staging.exception.PipelineRunNotFoundException;
 import ru.beeline.staging.exception.PipelineRunUnresolvedPartsException;
+import ru.beeline.staging.pipeline.manual.ApplyOrDeclineManualOperations;
 import ru.beeline.staging.pipeline.manual.ManualOperations;
 import ru.beeline.staging.pipeline.manual.UseCaseManualOperations;
 import ru.beeline.staging.pipeline.manual.UseCaseMappingService;
@@ -92,6 +93,10 @@ public class PipelineHitlService {
     @Transactional
     public PipelineRunDecisionsResponse decide(Long runId, PipelineRunDecisionsRequest request) {
         PipelineRun run = requireRun(runId);
+        if (manualOperations.rejectsDecisions(run.getArtifactType())) {
+            throw new PipelineRunBadRequestException(
+                    ApplyOrDeclineManualOperations.decisionsNotAccepted(run.getArtifactType()));
+        }
         List<PipelineRunDecisionsRequest.Decision> decisions = request == null || request.getDecisions() == null
                 ? List.of() : request.getDecisions();
         if (decisions.isEmpty()) {

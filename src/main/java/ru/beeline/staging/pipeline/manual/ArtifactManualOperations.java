@@ -25,5 +25,9 @@ public interface ArtifactManualOperations {
         return true;
     }
 
+    default boolean acceptsDecisions() {
+        return true;
+    }
+
     void applyDecision(Long runId, ImportDecision decision);
 }

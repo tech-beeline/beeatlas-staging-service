@@ -89,8 +89,10 @@ public class TransformerStage implements ArtifactPipelineStage {
             TransformResult result = transformer.transform(uid, new String(ref.getRawContent(), StandardCharsets.UTF_8),
                     StageSupport.contextOf(run, objectMapper, sourceSystemRepository));
             String snapshotJson = objectMapper.writeValueAsString(result.snapshot());
-            ref.setCanonicalSnapshotJson(snapshotJson);
-            rawDataRefRepository.save(ref);
+            if (result.snapshot() != null) {
+                ref.setCanonicalSnapshotJson(snapshotJson);
+                rawDataRefRepository.save(ref);
+            }
 
             if (result.pauseContext() != null) {
                 pipelineRunRepository.saveDraftJson(runId, objectMapper.writeValueAsString(result.pauseContext()));

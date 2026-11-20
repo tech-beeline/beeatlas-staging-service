@@ -14,5 +14,6 @@ public record ScanRunDetails(
         LocalDateTime completedAt,
         long durationMs,
         List<ChildStat> childStats,
-        List<ChildStat> childStatsSnapshot
+        List<ChildStat> childStatsSnapshot,
+        long blockedCount
 ) {}

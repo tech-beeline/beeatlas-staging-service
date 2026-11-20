@@ -146,6 +146,8 @@ class ManualAndPublisherStageTest {
         assertThat(pipelineDefinitions.hasStage("e2e-plantuml", "manual")).isTrue();
         assertThat(pipelineDefinitions.hasStage("e2e-sequence", "manual")).isFalse();
         assertThat(pipelineDefinitions.hasStage("usecase", "manual")).isTrue();
+        assertThat(pipelineDefinitions.hasStage("structurizr-architecture", "manual")).isFalse();
+        assertThat(pipelineDefinitions.hasStage("structurizr-sequence", "manual")).isFalse();
         assertThat(pipelineDefinitions.moduleMapFor("e2e-plantuml").get("publisher"))
                 .isEqualTo(E2ePublisher.MODULE_CODE);
     }

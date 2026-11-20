@@ -39,7 +39,7 @@ public class RawDataController {
         RawDataRef ref = rawDataRefRepository.findById(id).orElse(null);
         if (ref == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("error", "Raw data not found", "id", id));
+                    .body(Map.of("error", "Raw data not found", "errorMessage", "Raw data not found", "id", id));
         }
 
         byte[] content = ref.getRawContent();
@@ -49,7 +49,7 @@ public class RawDataController {
         } catch (Exception e) {
             log.error("Failed to decompress raw_content: id={}", id, e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(Map.of("error", "Failed to decompress raw content", "id", id));
+                    .body(Map.of("error", "Failed to decompress raw content", "errorMessage", "Failed to decompress raw content", "id", id));
         }
 
         MediaType contentType = CONTENT_TYPES.getOrDefault(ref.getFormat(), MediaType.APPLICATION_OCTET_STREAM);

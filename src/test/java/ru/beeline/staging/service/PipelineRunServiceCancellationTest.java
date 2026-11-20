@@ -17,8 +17,10 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -93,5 +95,33 @@ class PipelineRunServiceCancellationTest {
         run.setArtifactUid("UC-001");
         run.setArtifactType("usecase");
         when(runRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
+    }
+
+    @Test
+    @DisplayName("Ручной ретрай сбрасывает счётчик автоповторов — заблокированный запуск снова получает все попытки")
+    void manualRetryResetsRetryCount() {
+        givenRun("failed");
+        when(runRepository.findFirstByArtifactUidAndArtifactTypeAndStatusNotInOrderByStartedAtDesc(
+                eq("UC-001"), eq("usecase"), anyList())).thenReturn(Optional.empty());
+
+        service.retryFailedRun(RUN_ID);
+
+        verify(runRepository).markRetrying(RUN_ID);
+        verify(runRepository).resetRetryCount(RUN_ID);
+    }
+
+    @Test
+    @DisplayName("Ретрай не поднимает failed, если по артефакту уже есть активный прогон")
+    void skipsRetryWhenAnotherActiveRunExists() {
+        givenRun("failed");
+        PipelineRun active = new PipelineRun();
+        active.setId(99L);
+        when(runRepository.findFirstByArtifactUidAndArtifactTypeAndStatusNotInOrderByStartedAtDesc(
+                eq("UC-001"), eq("usecase"), anyList())).thenReturn(Optional.of(active));
+
+        service.retryFailedRun(RUN_ID);
+
+        verify(runRepository, never()).markRetrying(anyLong());
+        verify(runRepository, never()).resetRetryCount(anyLong());
     }
 }

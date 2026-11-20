@@ -26,10 +26,20 @@ public class SparxSourceMetricRepository {
                 o.stereotype                 AS stereotype,
                 o.object_type                AS object_type,
                 COALESCE(NULLIF(BTRIM(o.alias), ''), o.ea_guid) AS source_uid,
-                BTRIM(prop.value)            AS api_metric_template
+                BTRIM(prop.value)            AS api_metric_template,
+                comp.name                    AS component_name,
+                comp.alias                   AS component_alias,
+                pkg.name                     AS package_name,
+                parent_pkg.name              AS parent_package_name
             FROM t_object o
                 JOIN t_objectproperties prop
                   ON prop.object_id = o.object_id
+                LEFT JOIN t_object comp
+                  ON comp.object_id = o.parentid
+                LEFT JOIN t_package pkg
+                  ON pkg.package_id = o.package_id
+                LEFT JOIN t_package parent_pkg
+                  ON parent_pkg.package_id = pkg.parent_id
             WHERE prop.property = 'api-metric-template'
               AND prop.value IS NOT NULL
               AND BTRIM(prop.value) <> ''
@@ -61,6 +71,10 @@ public class SparxSourceMetricRepository {
                 .objectType(rs.getString("object_type"))
                 .uid(rs.getString("source_uid"))
                 .apiMetricTemplate(rs.getString("api_metric_template"))
+                .contextComponentName(rs.getString("component_name"))
+                .contextComponentAlias(rs.getString("component_alias"))
+                .contextPackageName(rs.getString("package_name"))
+                .contextParentPackageName(rs.getString("parent_package_name"))
                 .build();
     }
 }

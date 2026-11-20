@@ -10,8 +10,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import ru.beeline.staging.client.DocumentServiceClient;
 import ru.beeline.staging.client.SourceMetricClient;
 import ru.beeline.staging.domain.Configuration;
@@ -46,6 +48,8 @@ public class PipelineRunImportService {
 
     public static final String USECASE_TYPE = "usecase";
     public static final String E2E_PLANTUML_TYPE = "e2e-plantuml";
+    public static final String STRUCTURIZR_SEQUENCE_TYPE = "structurizr-sequence";
+    public static final String STRUCTURIZR_ARCHITECTURE_TYPE = "structurizr-architecture";
     public static final String METRIC_QUERIES_TYPE = "metric-queries";
 
     private static final String MANUAL_SOURCE_SYSTEM = "beeatlas-ui";
@@ -64,6 +68,8 @@ public class PipelineRunImportService {
             "solution-checker", "solution-checker",
             "confluence", "confluence");
 
+    private static final String ACTIVE_ARTIFACT_UNIQUE_INDEX = "idx_pipeline_runs_one_active_per_artifact";
+
     private final PipelineRunRepository pipelineRunRepository;
     private final DataTypeRepository dataTypeRepository;
     private final SourceSystemRepository sourceSystemRepository;
@@ -71,14 +77,29 @@ public class PipelineRunImportService {
     private final DocumentServiceClient documentServiceClient;
     private final PipelineExecutionService pipelineExecutionService;
     private final SourceMetricClient sourceMetricClient;
+    private final PlatformTransactionManager stagingTransactionManager;
 
     @Value("${staging.manual-run.max-active-per-user:3}")
     private int maxActiveManualRunsPerUser;
 
-    @Transactional
     public CreatePipelineRunResponse createImportRun(CreatePipelineRunRequest request, Integer createdByUserId) {
         String artifactType = required(request.getArtifactType(), "artifactType");
         String artifactUid = required(request.getArtifactUid(), "artifactUid");
+        try {
+            return new TransactionTemplate(stagingTransactionManager)
+                    .execute(status -> createImportRunInTransaction(request, createdByUserId, artifactType, artifactUid));
+        } catch (DataIntegrityViolationException e) {
+            if (!isActiveArtifactUniqueViolation(e)) {
+                throw e;
+            }
+            throw activeRunConflict(artifactUid, artifactType);
+        }
+    }
+
+    private CreatePipelineRunResponse createImportRunInTransaction(CreatePipelineRunRequest request,
+                                                                    Integer createdByUserId,
+                                                                    String artifactType,
+                                                                    String artifactUid) {
         String source = required(request.getSource(), "source");
         JsonNode payload = request.getPayload();
         if (payload == null || !payload.isObject()) {
@@ -112,7 +133,7 @@ public class PipelineRunImportService {
         run.setSupersedesRunId(supersededRunId);
         run.setConfigurationId(manualConfigurationId(artifactType));
         run.setCreatedByUserId(createdByUserId != null ? createdByUserId : authorOf(supersededRunId));
-        run = pipelineRunRepository.save(run);
+        run = pipelineRunRepository.saveAndFlush(run);
 
         log.info("Created manual import run {}: artifactType={} artifactUid={} source={} branch={} supersedes={}",
                 run.getId(), artifactType, artifactUid, source, branch, supersededRunId);
@@ -121,6 +142,22 @@ public class PipelineRunImportService {
 
         return new CreatePipelineRunResponse(run.getId(), artifactType, artifactUid, run.getStatus(),
                 statusUrl(run.getId(), artifactType));
+    }
+
+    private ActivePipelineRunException activeRunConflict(String artifactUid, String artifactType) {
+        Long activeRunId = pipelineRunRepository
+                .findFirstByArtifactUidAndArtifactTypeAndStatusNotInOrderByStartedAtDesc(
+                        artifactUid, artifactType, TERMINAL_STATUSES)
+                .map(PipelineRun::getId)
+                .orElse(null);
+        return new ActivePipelineRunException(
+                "Для артефакта уже выполняется запуск: artifactUid=" + artifactUid, activeRunId);
+    }
+
+    private static boolean isActiveArtifactUniqueViolation(DataIntegrityViolationException e) {
+        Throwable cause = e.getMostSpecificCause();
+        String message = cause != null ? cause.getMessage() : e.getMessage();
+        return message != null && message.contains(ACTIVE_ARTIFACT_UNIQUE_INDEX);
     }
 
     private Integer authorOf(Long runId) {
@@ -143,7 +180,8 @@ public class PipelineRunImportService {
     }
 
     private SourceSystem resolveSourceSystem(String artifactType, String source) {
-        if ((E2E_PLANTUML_TYPE.equals(artifactType) || METRIC_QUERIES_TYPE.equals(artifactType))
+        if ((E2E_PLANTUML_TYPE.equals(artifactType) || STRUCTURIZR_SEQUENCE_TYPE.equals(artifactType)
+                || METRIC_QUERIES_TYPE.equals(artifactType))
                 && !MANUAL_SOURCE.equals(source)) {
             throw new PipelineRunBadRequestException(
                     "Для типа " + artifactType + " допустим только source=" + MANUAL_SOURCE);
@@ -161,6 +199,8 @@ public class PipelineRunImportService {
         switch (artifactType) {
             case USECASE_TYPE -> validateUseCasePayload(payload);
             case E2E_PLANTUML_TYPE -> validateE2ePlantUmlPayload(payload);
+            case STRUCTURIZR_SEQUENCE_TYPE -> validateStructurizrSequencePayload(payload);
+            case STRUCTURIZR_ARCHITECTURE_TYPE -> validateStructurizrArchitecturePayload(payload);
             case METRIC_QUERIES_TYPE -> validateMetricQueriesPayload(payload);
             default -> { }
         }
@@ -172,6 +212,21 @@ public class PipelineRunImportService {
             throw new PipelineRunBadRequestException(
                     "Поле payload.entityType должно быть одним из: product, container, interface");
         }
+    }
+
+    private void validateStructurizrSequencePayload(JsonNode payload) {
+        if (payload.has("plantUml")) {
+            throw new PipelineRunBadRequestException(
+                    "Для типа " + STRUCTURIZR_SEQUENCE_TYPE + " поле payload.plantUml не принимается: передайте docId");
+        }
+        JsonNode docId = payload.get("docId");
+        if (docId == null || docId.isNull()) {
+            throw new PipelineRunBadRequestException("Поле payload.docId обязательно");
+        }
+        if (!docId.isIntegralNumber() || !docId.canConvertToLong()) {
+            throw new PipelineRunBadRequestException("Поле payload.docId должно быть целым числом");
+        }
+        requireDocumentExists(docId.asLong());
     }
 
     private void validateUseCasePayload(JsonNode payload) {
@@ -199,6 +254,14 @@ public class PipelineRunImportService {
         JsonNode docId = payload.get("docId");
         if (!docId.canConvertToLong()) {
             throw new PipelineRunBadRequestException("Поле payload.docId должно быть числом");
+        }
+        requireDocumentExists(docId.asLong());
+    }
+
+    private void validateStructurizrArchitecturePayload(JsonNode payload) {
+        JsonNode docId = payload.get("docId");
+        if (docId == null || docId.isNull() || !docId.canConvertToLong()) {
+            throw new PipelineRunBadRequestException("Поле payload.docId обязательно и должно быть числом");
         }
         requireDocumentExists(docId.asLong());
     }
@@ -285,6 +348,11 @@ public class PipelineRunImportService {
                     .findFirst()
                     .map(item -> new MetricSource(item.getCode(), item.getSourceMetric()))
                     .orElse(null);
+            case "discovered-interface" -> nullSafe(response.getDiscoveredInterfaces()).stream()
+                    .filter(item -> uid.equals(trimToNull(item.getExternalId())) && hasText(item.getSourceMetric()))
+                    .findFirst()
+                    .map(item -> new MetricSource(discoveredName(item.getName(), uid), item.getSourceMetric()))
+                    .orElse(null);
             default -> null;
         };
     }
@@ -295,6 +363,19 @@ public class PipelineRunImportService {
 
     private static boolean hasText(String value) {
         return value != null && !value.isBlank();
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String discoveredName(String name, String uid) {
+        String trimmed = trimToNull(name);
+        return trimmed != null ? trimmed : uid;
     }
 
     private record MetricSource(String name, String url) { }

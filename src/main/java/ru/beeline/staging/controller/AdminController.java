@@ -82,7 +82,7 @@ public class AdminController {
         PipelineRun run = pipelineRunRepository.findById(runId).orElse(null);
         if (run == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(Map.of("error", "Pipeline run not found", "runId", runId));
+                    .body(Map.of("error", "Pipeline run not found", "errorMessage", "Pipeline run not found", "runId", runId));
         }
         if (!"failed".equals(run.getStatus())) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
@@ -102,7 +102,13 @@ public class AdminController {
         }
 
         String configCode = configCodeOf(run);
-        pipelineRunService.retryFailedRun(runId);
+        if (!pipelineRunService.retryFailedRun(runId)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of(
+                    "error", "Another active run already exists for this artifact",
+                    "runId", runId,
+                    "artifactUid", run.getArtifactUid(),
+                    "artifactType", run.getArtifactType()));
+        }
         pipelineExecutionService.submitArtifactChain(runId, run.getArtifactType(), configCode);
         log.info("Retried pipelineRunId={}", runId);
         return ResponseEntity.accepted().body(Map.of("retried", true));
@@ -113,6 +119,9 @@ public class AdminController {
             @RequestParam(required = false) String artifactType,
             @RequestParam(defaultValue = "100") int limit) {
 
+        if (limit < 1) {
+            return invalidLimit(limit);
+        }
         List<PipelineRun> blocked = pipelineRunRepository.findBlocked(
                 artifactType, maxAutoRetries, PageRequest.of(0, limit));
         List<Map<String, Object>> items = blocked.stream()
@@ -137,13 +146,18 @@ public class AdminController {
             @RequestParam(required = false) String artifactType,
             @RequestParam(defaultValue = "100") int limit) {
 
+        if (limit < 1) {
+            return invalidLimit(limit);
+        }
         List<PipelineRun> blocked = pipelineRunRepository.findBlocked(
                 artifactType, maxAutoRetries, PageRequest.of(0, limit));
         int retried = 0;
         for (PipelineRun run : blocked) {
             String configCode = configCodeOf(run);
             try {
-                pipelineRunService.retryFailedRun(run.getId());
+                if (!pipelineRunService.retryFailedRun(run.getId())) {
+                    continue;
+                }
                 pipelineExecutionService.submitArtifactChain(run.getId(), run.getArtifactType(), configCode);
                 retried++;
             } catch (Exception e) {
@@ -152,6 +166,11 @@ public class AdminController {
         }
         log.info("Requeued {} of {} blocked run(s), artifactType={}", retried, blocked.size(), artifactType);
         return ResponseEntity.accepted().body(Map.of("retriedCount", retried, "selectedCount", blocked.size()));
+    }
+
+    private static ResponseEntity<Map<String, Object>> invalidLimit(int limit) {
+        String message = "limit must be at least 1: " + limit;
+        return ResponseEntity.badRequest().body(Map.of("error", message, "errorMessage", message));
     }
 
     @GetMapping("/notice-types")

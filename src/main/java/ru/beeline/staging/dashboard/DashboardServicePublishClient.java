@@ -29,7 +29,7 @@ public class DashboardServicePublishClient {
     public DashboardServicePublishClient(RestTemplate restTemplate,
                                           ArtifactNoticeService noticeService,
                                           ObjectMapper objectMapper,
-                                          @Value("${staging.dashboard.base-url}") String baseUrl,
+                                          @Value("${integration.dashboard-service-url}") String baseUrl,
                                           @Value("${integration.metric-queries-publish.retry-count:3}") int retryCount,
                                           @Value("${integration.metric-queries-publish.retry-delay-ms:1000}") long retryDelayMs) {
         this.restTemplate = restTemplate;

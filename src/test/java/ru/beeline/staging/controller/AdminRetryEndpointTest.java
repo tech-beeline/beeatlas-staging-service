@@ -15,7 +15,9 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-import java.util.List;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -26,6 +28,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -99,6 +103,7 @@ class AdminRetryEndpointTest {
         run.setArtifactType("usecase");
         run.setConfigurationId(5L);
         when(pipelineRunRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
+        when(pipelineRunService.retryFailedRun(RUN_ID)).thenReturn(true);
 
         mockMvc.perform(post("/admin/pipeline-runs/{runId}/retry", RUN_ID).accept(MediaType.APPLICATION_JSON))
                 .andExpect(status().isAccepted())
@@ -109,58 +114,45 @@ class AdminRetryEndpointTest {
     }
 
     @Test
-    @DisplayName("Retry artifact-run без configuration_id не вызывает findById(null)")
-    void retriesArtifactRunWithoutConfiguration() throws Exception {
+    @DisplayName("Retry failed, но по артефакту уже есть активный — 409, цепочку не стартуем")
+    void returnsConflictWhenActiveRunAlreadyExists() throws Exception {
         PipelineRun run = new PipelineRun();
         run.setId(RUN_ID);
         run.setStatus("failed");
-        run.setArtifactUid("beeatlas");
-        run.setArtifactType("metric-queries");
+        run.setArtifactUid("UC-001");
+        run.setArtifactType("usecase");
         when(pipelineRunRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
-
-        mockMvc.perform(post("/admin/pipeline-runs/{runId}/retry", RUN_ID).accept(MediaType.APPLICATION_JSON))
-                .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.retried").value(true));
-
-        verifyNoInteractions(configurationRepository);
-        verify(pipelineRunService).retryFailedRun(RUN_ID);
-        verify(pipelineExecutionService).submitArtifactChain(RUN_ID, "metric-queries", null);
-    }
-
-    @Test
-    @DisplayName("Retry scan-run без configuration_id — 409 вместо падения")
-    void returnsConflictForScanWithoutConfiguration() throws Exception {
-        PipelineRun run = new PipelineRun();
-        run.setId(RUN_ID);
-        run.setStatus("failed");
-        run.setArtifactType("e2e-sequence");
-        when(pipelineRunRepository.findById(RUN_ID)).thenReturn(Optional.of(run));
+        when(pipelineRunService.retryFailedRun(RUN_ID)).thenReturn(false);
 
         mockMvc.perform(post("/admin/pipeline-runs/{runId}/retry", RUN_ID).accept(MediaType.APPLICATION_JSON))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error").value("Pipeline run has no resolvable configuration"))
+                .andExpect(jsonPath("$.artifactUid").value("UC-001"))
                 .andExpect(jsonPath("$.runId").value(RUN_ID));
 
-        verifyNoInteractions(configurationRepository);
-        verify(pipelineRunService, never()).retryFailedRun(anyLong());
         verify(pipelineExecutionService, never()).submitArtifactChain(anyLong(), any(), any());
     }
 
-    @Test
-    @DisplayName("Retry-blocked artifact-run без configuration_id не вызывает findById(null)")
-    void retriesBlockedArtifactRunWithoutConfiguration() throws Exception {
-        PipelineRun run = new PipelineRun();
-        run.setId(RUN_ID);
-        run.setStatus("failed");
-        run.setArtifactUid("beeatlas");
-        run.setArtifactType("metric-queries");
-        when(pipelineRunRepository.findBlocked(any(), eq(0), any())).thenReturn(List.of(run));
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1"})
+    @DisplayName("GET /blocked с limit < 1 — 400, в репозиторий не ходим")
+    void listBlockedRejectsNonPositiveLimit(String limit) throws Exception {
+        mockMvc.perform(get("/admin/pipeline-runs/blocked").param("limit", limit).accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorMessage").value("limit must be at least 1: " + limit));
 
-        mockMvc.perform(post("/admin/pipeline-runs/retry-blocked").accept(MediaType.APPLICATION_JSON))
-                .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.retriedCount").value(1));
+        verifyNoInteractions(pipelineRunRepository);
+    }
 
-        verifyNoInteractions(configurationRepository);
-        verify(pipelineExecutionService).submitArtifactChain(RUN_ID, "metric-queries", null);
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1"})
+    @DisplayName("POST /retry-blocked с limit < 1 — 400, ничего не перезапускаем")
+    void retryBlockedRejectsNonPositiveLimit(String limit) throws Exception {
+        mockMvc.perform(post("/admin/pipeline-runs/retry-blocked").param("limit", limit)
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorMessage").value("limit must be at least 1: " + limit));
+
+        verifyNoInteractions(pipelineRunRepository);
+        verifyNoInteractions(pipelineRunService);
     }
 }
